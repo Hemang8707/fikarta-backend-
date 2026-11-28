@@ -2713,6 +2713,34 @@ def list_tips(
 
 
 
+@app.get("/api/v1/hindi")
+def list_hindi(q: Optional[str] = Query(None, max_length=80), limit: int = Query(50, le=200), offset: int = Query(0, ge=0)):
+    """Hindi guides (हिंदी गाइड) for the app's Explore; same content as fikarta.com/hi."""
+    conn = get_db()
+    cur = conn.cursor()
+    sql, params = "SELECT slug, title, kicker, desc, topic FROM hindi_articles", []
+    if q:
+        sql += " WHERE title LIKE ? OR desc LIKE ? OR topic LIKE ?"
+        params += [f"%{q}%"] * 3
+    sql += " ORDER BY id ASC LIMIT ? OFFSET ?;"
+    cur.execute(sql, tuple(params + [limit, offset]))
+    rows = [dict(r) for r in cur.fetchall()]
+    conn.close()
+    return {"total": len(rows), "offset": offset, "limit": limit, "items": rows}
+
+
+@app.get("/api/v1/hindi/{slug}")
+def get_hindi(slug: str):
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM hindi_articles WHERE slug = ?;", (slug.lower(),))
+    row = cur.fetchone()
+    conn.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="Guide not found")
+    return parse_json_fields(dict(row), ["takeaways_json", "paragraphs_json", "emi_table_json", "sources_json"])
+
+
 @app.get("/api/v1/tips/{slug}")
 
 def get_tip(slug: str):

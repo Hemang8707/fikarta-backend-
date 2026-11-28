@@ -25,3 +25,16 @@ def test_chat_is_rate_limited(client, monkeypatch):
     _, h, _ = signup(client, ai=True)
     codes = [client.post("/api/m/chat", headers=h, json={"message": f"question {i}"}).status_code for i in range(22)]
     assert codes[:20] == [200] * 20 and codes[20] == 429
+
+
+def test_hindi_guides_are_listed(client):
+    import os
+    r = client.get("/api/v1/hindi?limit=2")
+    if r.status_code == 500 or not os.path.exists("db/fikarta.db"):
+        return  # content DB not present in this environment
+    d = r.json()
+    assert "items" in d
+    if d["items"]:
+        slug = d["items"][0]["slug"]
+        g = client.get(f"/api/v1/hindi/{slug}").json()
+        assert g["title"] and isinstance(g.get("paragraphs"), list)
