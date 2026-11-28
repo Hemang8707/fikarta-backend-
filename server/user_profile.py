@@ -26,6 +26,9 @@ FIELDS: Dict[str, Dict[str, Any]] = {
     "monthly_savings": {"label": "Monthly savings", "type": "money", "min": 0, "max": 10_000_000},
     "loan_amount_needed": {"label": "Loan amount you need", "type": "money", "min": 1000, "max": 100_000_000},
     "loan_purpose": {"label": "What the loan is for", "type": "text", "max_len": 40},
+    "loan_urgency": {"label": "When the money is needed", "type": "enum", "values": ["now", "month", "flexible"]},
+    "monthly_expenses": {"label": "Monthly living costs (without EMIs)", "type": "money", "min": 0, "max": 10_000_000},
+    "missing_emis": {"label": "EMIs the credit report does not show", "type": "money", "min": 0, "max": 5_000_000},
 }
 
 _IDENT = [re.compile(p, re.I) for p in (r"\b[A-Z]{5}\d{4}[A-Z]\b", r"[\w.+-]+@[\w-]+\.[\w.]+", r"\b\d{4}\s?\d{4}\s?\d{4}\b",

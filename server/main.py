@@ -232,7 +232,9 @@ import mail_assist  # noqa: F401  (registers bank-email drafting and Gmail route
 import web_api  # noqa: F401  (fikarta.com: web sessions and one-step report upload, same accounts and AI)
 import app_events  # noqa: F401  (consented usage events)
 import profile_status  # noqa: F401  (completeness checklist, first-login terms)
+import loans_api  # loan advisor: eligibility, bank statements, app/web channel tracking
 app.include_router(mobile_router)
+app.include_router(loans_api.public)
 from legal_pages import router as legal_router  # public /legal/privacy and /legal/terms
 app.include_router(legal_router)
 
@@ -1653,6 +1655,17 @@ def require_admin(x_admin_token: str = Header(None)):
     if not expected or not x_admin_token or not hmac.compare_digest(x_admin_token, expected):
         raise HTTPException(status_code=404, detail="Not Found")
     return True
+
+
+@app.get("/api/v1/admin/channels", dependencies=[Depends(require_admin)])
+def admin_channels():
+    """App vs website users and web-to-app conversions (counts only, no personal data)."""
+    import mobile_api
+    c = mobile_api.db()
+    try:
+        return loans_api.channel_stats(c)
+    finally:
+        c.close()
 
 
 @app.get("/api/v1/leads", dependencies=[Depends(require_admin)])

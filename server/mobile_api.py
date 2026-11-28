@@ -48,7 +48,7 @@ ACCESS_MIN = 30
 REFRESH_DAYS = 30
 BUREAU_PROVIDER = os.getenv("BUREAU_PROVIDER", "sandbox")
 PAYMENT_PROVIDER = os.getenv("PAYMENT_PROVIDER", "sandbox")
-NOTICE_VERSION = "2026-11-27"  # DPDP privacy notice version shown at sign-up
+NOTICE_VERSION = "2026-11-28"  # DPDP privacy notice version shown at sign-up
 
 router = APIRouter(prefix="/api/m", tags=["mobile"])
 
@@ -232,6 +232,26 @@ def _m10_web(c):
         c.execute("ALTER TABLE users ADD COLUMN last_web_at TEXT")
 
 
+def _m11_loans(c):
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS bank_statements(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      bank TEXT, account_last4 TEXT, period_from TEXT, period_to TEXT, summary_enc TEXT NOT NULL, at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS ix_bs_user ON bank_statements(user_id);
+    CREATE TABLE IF NOT EXISTS loan_flows(
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      product TEXT NOT NULL, amount INTEGER, started_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS app_get_clicks(id INTEGER PRIMARY KEY AUTOINCREMENT, src TEXT, at TEXT NOT NULL);
+    """)
+    cols = {r[1] for r in c.execute("PRAGMA table_info(users)")}
+    if "first_app_at" not in cols:
+        c.execute("ALTER TABLE users ADD COLUMN first_app_at TEXT")
+    if "app_converted_at" not in cols:
+        c.execute("ALTER TABLE users ADD COLUMN app_converted_at TEXT")
+    if "action" not in {r[1] for r in c.execute("PRAGMA table_info(chat_messages)")}:
+        c.execute("ALTER TABLE chat_messages ADD COLUMN action TEXT")
+
+
 def _m9_mail(c):
     import mail_store
     mail_store.init(c)
@@ -256,6 +276,7 @@ MIGRATIONS = [
     (8, "related questions on chat replies", lambda c: None if "suggestions" in _cols(c, "chat_messages") else c.execute("ALTER TABLE chat_messages ADD COLUMN suggestions TEXT")),
     (9, "bank emails: lender contacts (one-time directory copy), drafts, Gmail links", lambda c: _m9_mail(c)),
     (10, "web users: sign-up origin and last web visit", lambda c: _m10_web(c)),
+    (11, "loan advisor: bank statements, loan flows, app/web channel", lambda c: _m11_loans(c)),
 ]
 
 
@@ -341,7 +362,7 @@ def client_ip(req: Request) -> str:
     return (req.client.host if req.client else "") or ""
 
 
-def current_user(authorization: Optional[str] = Header(None)):
+def current_user(authorization: Optional[str] = Header(None), x_fikarta_client: Optional[str] = Header(None)):
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(401, "Not signed in")
     try:
@@ -360,6 +381,9 @@ def current_user(authorization: Optional[str] = Header(None)):
     c.close()
     if not u or u["token_version"] != p.get("tv"):
         raise HTTPException(401, "Invalid session")
+    if x_fikarta_client and "first_app_at" in u.keys() and not u["first_app_at"]:
+        import loans_api  # first app use; a website user signing in on the app is a web-to-app conversion
+        loans_api.note_client(u, x_fikarta_client)
     return u
 
 
@@ -1679,11 +1703,16 @@ class ChatIn(BaseModel):
 def chat_history(u=Depends(current_user)):
     c = db()
     try:
-        scol = ", suggestions" if "suggestions" in _cols(c, "chat_messages") else ""
+        have = _cols(c, "chat_messages")
+        scol = (", suggestions" if "suggestions" in have else "") + (", action" if "action" in have else "")
         rows = [dict(r) for r in c.execute(f"SELECT role,content,at,citations{scol} FROM chat_messages WHERE user_id=? ORDER BY id DESC LIMIT 100", (u["id"],))]
         for r in rows:
             r["citations"] = json.loads(r["citations"]) if r.get("citations") else []
             r["suggestions"] = json.loads(r["suggestions"]) if r.get("suggestions") else []
+            # offer and question cards are kept with their message; a question card only stays live on the newest message
+            a = json.loads(r.pop("action")) if r.get("action") else None
+            if a and (a.get("type") == "offers" or r is rows[0]):
+                r["action"] = a
         # the in-chat fetch form stays available (on its last prompt) until the user has a report
         if rows and rows[0]["role"] == "assistant" and rows[0]["content"].startswith(_FETCH_PROMPT) and latest_report(c, u["id"]) is None:
             _, action = _fetch_action(c, u)
@@ -1792,12 +1821,22 @@ def chat(body: ChatIn, bg: BackgroundTasks, u=Depends(current_user)):
                 action = {"type": "fetch_report", "needs": ["upload"]}
             else:
                 fixed, action = _fetch_action(c, u)
+        if not fixed:
+            import loans_api  # loan requests: questions and offers computed from the user's own data, never by the model
+            ls = loans_api.chat_step(c, u, body.message, web)
+            if ls:
+                fixed, action = ls
+                if action.get("type") == "fetch_report" and not web:
+                    fixed, action = _fetch_action(c, u)
         if fixed:
             sugg = ([] if action else ai_assistant.DEFAULT_RELATED[kind]) if not web else ai_assistant.WEB_RELATED[kind]
             c.execute("INSERT INTO chat_messages(user_id,role,content,at) VALUES(?,?,?,?)", (u["id"], "user", question, now()))
             c.execute("INSERT INTO chat_messages(user_id,role,content,at,citations,suggestions) VALUES(?,?,?,?,?,?)",
                       (u["id"], "assistant", fixed, now(), "[]", json.dumps(sugg, ensure_ascii=False)))
-            audit(c, u["id"], "ai_answer", "fetch_form" if action else "guard")
+            if action and action.get("type") in ("offers", "ask", "get_app") and "action" in _cols(c, "chat_messages"):
+                c.execute("UPDATE chat_messages SET action=? WHERE id=last_insert_rowid()", (json.dumps(action, ensure_ascii=False),))
+            audit(c, u["id"], "ai_answer", ("loan_" + action["type"]) if action and action.get("type") in ("offers", "ask", "get_app")
+                  else ("fetch_form" if action else "guard"))
             c.commit()
             out = {"reply": fixed, "citations": [], "suggestions": sugg}
             if action:
