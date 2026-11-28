@@ -1761,6 +1761,14 @@ def chat(body: ChatIn, bg: BackgroundTasks, u=Depends(current_user)):
         cr = c.execute("SELECT granted FROM consents WHERE user_id=? AND purpose='ai_chat' ORDER BY id DESC LIMIT 1", (u["id"],)).fetchone()
         if not (cr and cr["granted"]):
             raise HTTPException(403, "ai_consent_required")
+        # rate limit (each answer costs money; stops scripts hammering the AI): 20 a minute, 300 a day per user
+        t_min = (clock.utcnow() - dt.timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S")
+        t_day = (clock.utcnow() - dt.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S")
+        n_min = c.execute("SELECT COUNT(*) FROM chat_messages WHERE user_id=? AND role='user' AND at>=?", (u["id"], t_min)).fetchone()[0]
+        n_day = c.execute("SELECT COUNT(*) FROM chat_messages WHERE user_id=? AND role='user' AND at>=?", (u["id"], t_day)).fetchone()[0]
+        if n_min >= 20 or n_day >= 300:
+            raise HTTPException(429, "You are asking very fast. Please wait a minute and try again." if n_min >= 20
+                                else "You have reached today's limit for Fikarta AI. Please come back tomorrow.")
         import report_history
         hist = [{"role": r["role"], "content": user_rag.scrub(r["content"])}
                 for r in c.execute("SELECT role,content FROM chat_messages WHERE user_id=? ORDER BY id DESC LIMIT 10", (u["id"],))][::-1]

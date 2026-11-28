@@ -52,7 +52,7 @@ def load_ai_env():
         k = k.strip()
         if k in ("GROQ_API_KEY", "ANTHROPIC_API_KEY", "FIKARTA_GROQ_MODEL", "FIKARTA_AI_MODEL", "GEMINI_API_KEY", "FIKARTA_GEMINI_MODEL",
                  "SUREPASS_TOKEN", "SUREPASS_ENV", "SUREPASS_COOLDOWN_DAYS", "SUREPASS_DAILY_CAP",
-                 "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI") and not os.environ.get(k):
+                 "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI", "ADMIN_TOKEN") and not os.environ.get(k):
             os.environ[k] = v.strip().strip('"').strip("'")
 
 

@@ -12,7 +12,7 @@ from typing import Optional, List, Dict, Any
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Query, Request, Body, status
+from fastapi import FastAPI, HTTPException, Query, Request, Body, status, Header, Depends
 
 from fastapi.responses import RedirectResponse, JSONResponse
 
@@ -1645,7 +1645,17 @@ def submit_lead(lead: LeadSubmission, request: Request):
 
 
 
-@app.get("/api/v1/leads")
+def require_admin(x_admin_token: str = Header(None)):
+    """Admin-only endpoints: the X-Admin-Token header must match ADMIN_TOKEN in the server .env.
+    Without ADMIN_TOKEN configured the endpoint does not exist (404), so nothing is ever public by mistake."""
+    import hmac
+    expected = os.getenv("ADMIN_TOKEN", "")
+    if not expected or not x_admin_token or not hmac.compare_digest(x_admin_token, expected):
+        raise HTTPException(status_code=404, detail="Not Found")
+    return True
+
+
+@app.get("/api/v1/leads", dependencies=[Depends(require_admin)])
 
 def list_leads(limit: int = Query(50, le=100), offset: int = Query(0, ge=0)):
 
@@ -1827,11 +1837,11 @@ def report_scam(report: ScamReportSubmission):
 
 
 
-@app.get("/api/v1/scam-reports")
+@app.get("/api/v1/scam-reports", dependencies=[Depends(require_admin)])
 
 def list_scam_reports(limit: int = Query(50, le=100), offset: int = Query(0, ge=0)):
 
-    """Public transparency feed of audited and reported predatory lending apps."""
+    """Admin view of reported lending apps (user-submitted, unmoderated text: not public)."""
 
     conn = get_db()
 
@@ -3646,7 +3656,7 @@ def proxy_news_content(slug: str):
 
 # -------------------------------------------------------------
 
-@app.post("/api/v1/pipeline/auto-publish")
+@app.post("/api/v1/pipeline/auto-publish", dependencies=[Depends(require_admin)])
 
 def trigger_auto_publish(count: int = Query(1, ge=1, le=5)):
 
