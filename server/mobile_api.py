@@ -1260,8 +1260,15 @@ def _parse_pdf(data: bytes, password: str) -> Dict[str, Any]:
     except Exception:
         raise HTTPException(400, "We could not read this PDF. Try downloading it again from the bureau website.")
     if len(text.strip()) < 50:
-        raise HTTPException(400, "This PDF has no readable text (it may be a scanned image). Please enter your details manually.")
-    draft = parse_report_text(text)
+        raise HTTPException(400, "This PDF is a scanned image with no readable text. Please download the report again from the bureau "
+                                 "(the original PDF, not a photo or scan), or upload the bureau's JSON file.")
+    import pdf_reports
+    if pdf_reports.is_crif_pdf(text):
+        draft = pdf_reports.parse_crif_pdf(text)  # CRIF High Mark consumer report: full detail
+    else:
+        draft = parse_report_text(text)  # CIBIL-style layouts
+        if draft.get("score") is None and not draft.get("accounts"):
+            draft = pdf_reports.ai_extract(text) or draft  # other layouts: AI reads the masked credit sections; amounts checked
     draft["found"] = {"score": draft["score"] is not None, "accounts": len(draft["accounts"]), "enquiries": len(draft["enquiries"])}
     return draft
 
