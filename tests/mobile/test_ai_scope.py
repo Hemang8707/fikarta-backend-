@@ -193,12 +193,13 @@ def test_regular_payments_fill_missing_emis_and_total_is_exact():
     accts = [{"lender": "SHRIRAM", "type": "Two-Wheeler Loan", "status": "Active", "emi": "2620", "payment_history": hist("0")},
              {"lender": "HDFC", "type": "Personal Loan", "status": "Active", "payment_history": hist("11391")},
              {"lender": "INDUSIND", "type": "Personal Loan", "status": "Active", "payment_history": hist("8478")},
-             {"lender": "KOTAK PRIME", "type": "Car Loan", "status": "Active", "payment_history": hist(None)}]
+             {"lender": "KOTAK PRIME", "type": "Car Loan", "status": "Active", "payment_history": hist(None)},
+             {"lender": "IDFC", "type": "Personal Loan", "status": "Active", "balance": "0", "payment_history": hist("1")}]
     f = _account_facts(accts)
     key = "Open loans with no reported EMI but the same amount paid in each of the last 3 months (likely the EMI, not confirmed by the bureau)"
     assert [r["Loan"] for r in f[key]] == ["HDFC Personal Loan", "INDUSIND Personal Loan"]
     assert f["Monthly outgo: reported EMIs plus those regular payments (rupees, computed exactly)"] == "22489"
-    assert f["Open loans with neither an EMI nor a regular payment in the report"] == ["KOTAK PRIME Car Loan"]
+    assert f["Open loans with neither an EMI nor a regular payment in the report"] == ["KOTAK PRIME Car Loan", "IDFC Personal Loan"]
 
 
 def test_hinglish_estimates_are_checked():

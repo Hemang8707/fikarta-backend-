@@ -1592,7 +1592,9 @@ def _account_facts(accts: List[dict]) -> Dict[str, Any]:
         if a["type"] == "Credit Card" or D(a.get("emi")) is not None:
             continue
         paid = [D(h.get("paid")) for h in (a.get("payment_history") or [])[:3]]
-        if len(paid) == 3 and all(x is not None and x > 0 for x in paid) and len(set(paid)) == 1:
+        bal = D(a.get("balance"))
+        # a real instalment: the loan still has a balance and the amount is not a token (e.g. Rs 1 on a paid-off loan)
+        if len(paid) == 3 and all(x is not None and x >= 100 for x in paid) and len(set(paid)) == 1 and (bal is None or bal > 0):
             regular.append({"Loan": f"{a['lender']} {a['type']}", "Paid every month (rupees)": str(paid[0])})
     if regular:
         reg_total = sum(D(r["Paid every month (rupees)"]) for r in regular)
