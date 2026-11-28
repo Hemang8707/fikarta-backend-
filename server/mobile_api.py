@@ -242,6 +242,11 @@ def _m11_loans(c):
       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       product TEXT NOT NULL, amount INTEGER, started_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS app_get_clicks(id INTEGER PRIMARY KEY AUTOINCREMENT, src TEXT, at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS loan_applications(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      lender TEXT NOT NULL, slug TEXT NOT NULL, product TEXT NOT NULL, amount INTEGER, status TEXT NOT NULL DEFAULT 'started',
+      source_url TEXT, at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS ix_la_user ON loan_applications(user_id);
     """)
     cols = {r[1] for r in c.execute("PRAGMA table_info(users)")}
     if "first_app_at" not in cols:
@@ -1711,7 +1716,7 @@ def chat_history(u=Depends(current_user)):
             r["suggestions"] = json.loads(r["suggestions"]) if r.get("suggestions") else []
             # offer and question cards are kept with their message; a question card only stays live on the newest message
             a = json.loads(r.pop("action")) if r.get("action") else None
-            if a and (a.get("type") == "offers" or r is rows[0]):
+            if a and (a.get("type") in ("offers", "application") or r is rows[0]):
                 r["action"] = a
         # the in-chat fetch form stays available (on its last prompt) until the user has a report
         if rows and rows[0]["role"] == "assistant" and rows[0]["content"].startswith(_FETCH_PROMPT) and latest_report(c, u["id"]) is None:

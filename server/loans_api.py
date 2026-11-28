@@ -41,7 +41,7 @@ def init(c):
 
 
 def _ensure(c):
-    if not c.execute("SELECT 1 FROM sqlite_master WHERE name='loan_flows'").fetchone():
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE name='loan_applications'").fetchone():
         init(c)
         c.commit()
 
@@ -204,6 +204,68 @@ def loans_answer(body: AnswerIn, u=Depends(current_user)):
         audit(c, u["id"], "loan_answer", body.field)
         c.commit()
         return {"reply": reply, "action": action}
+    finally:
+        c.close()
+
+
+class ApplyIn(BaseModel):
+    slug: str = Field(max_length=60)
+    product: str = Field(max_length=40)
+    amount: Optional[int] = Field(None, ge=1000, le=1_000_000_000)
+
+
+@router.post("/loans/apply")
+def loans_apply(body: ApplyIn, u=Depends(current_user)):
+    """The user chose a lender: Fikarta records the application (to track and follow up) and sends the user to the
+    lender's own official page to complete it. Fikarta never applies or shares data with the lender by itself."""
+    row = next((o for o in eligibility.load_offers() if o["slug"] == body.slug and o["product"] == body.product), None)
+    if row is None:
+        raise HTTPException(404, "This lender does not offer that loan in Fikarta's list")
+    c = db()
+    try:
+        _ensure(c)
+        c.execute("INSERT INTO loan_applications(user_id,lender,slug,product,amount,status,source_url,at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                  (u["id"], row["lender"], row["slug"], row["product"], body.amount, "started", row["source_url"], now(), now()))
+        app_id = c.execute("SELECT last_insert_rowid()").fetchone()[0]
+        label = eligibility.PRODUCTS[row["product"]]["label"].lower()
+        msg = (f"Your {label} application with {row['lender']} has started. Finish it on {row['lender']}'s own website; "
+               f"I'll keep it in your applications so you can track it here.")
+        action = {"type": "application", "id": app_id, "lender": row["lender"], "slug": row["slug"], "product": row["product"],
+                  "amount": body.amount, "status": "started", "url": row["source_url"], "logo": f"/api/v1/logos/{row['slug']}.png"}
+        c.execute("INSERT INTO chat_messages(user_id,role,content,at,citations,suggestions,action) VALUES(?,?,?,?,?,?,?)",
+                  (u["id"], "assistant", msg, now(), "[]", "[]", json.dumps(action, ensure_ascii=False)))
+        audit(c, u["id"], "loan_apply", f"{row['slug']}:{row['product']}")
+        c.commit()
+        return {"reply": msg, "action": action}
+    finally:
+        c.close()
+
+
+@router.get("/loans/applications")
+def loans_applications(u=Depends(current_user)):
+    c = db()
+    try:
+        _ensure(c)
+        return [dict(r) for r in c.execute("SELECT id,lender,slug,product,amount,status,source_url,at FROM loan_applications "
+                                           "WHERE user_id=? ORDER BY id DESC LIMIT 50", (u["id"],))]
+    finally:
+        c.close()
+
+
+class AppStatusIn(BaseModel):
+    status: str = Field(pattern="^(started|submitted|approved|rejected|disbursed|cancelled)$")
+
+
+@router.put("/loans/applications/{app_id}")
+def loans_application_status(app_id: int, body: AppStatusIn, u=Depends(current_user)):
+    c = db()
+    try:
+        _ensure(c)
+        n = c.execute("UPDATE loan_applications SET status=?, updated_at=? WHERE id=? AND user_id=?", (body.status, now(), app_id, u["id"])).rowcount
+        if not n:
+            raise HTTPException(404, "Application not found")
+        c.commit()
+        return {"id": app_id, "status": body.status}
     finally:
         c.close()
 

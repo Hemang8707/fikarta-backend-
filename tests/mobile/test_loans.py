@@ -151,3 +151,93 @@ def test_statement_upload_needs_consent(client):
     _, h, _ = signup(client)
     r = client.post("/api/m/statements/upload", headers=h, files={"file": ("s.pdf", b"%PDF-1.4 x", "application/pdf")})
     assert r.status_code == 403
+
+
+def _statement_pdf(password=None):
+    """A realistic statement PDF: Date | Narration | Ref | Value date | Withdrawal | Deposit | Balance."""
+    import io
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+    from reportlab.lib import pdfencrypt
+    buf = io.BytesIO()
+    enc = pdfencrypt.StandardEncryption(password, canPrint=1) if password else None
+    c = canvas.Canvas(buf, pagesize=A4, encrypt=enc)
+    y = 800
+    for line in ("HDFC BANK LTD", "Statement of account", "Account No : 50100234564821", "Opening Balance 25,000.00"):
+        c.drawString(40, y, line)
+        y -= 16
+    bal = 25000.00
+    rows = []
+    for m in (8, 9, 10):
+        rows += [(f"01/{m:02d}/26", "SALARY ACME TECH PVT LTD", "000000412233", None, 75000.00),
+                 (f"05/{m:02d}/26", "ACH D- HDB FIN EMI 11223", "000000998877", 12500.00, None),
+                 (f"09/{m:02d}/26", "UPI-RENT-LANDLORD", "000000554433", 18000.00, None),
+                 (f"18/{m:02d}/26", "POS GROCERY MART", "000000101010", 4210.50, None)]
+    for d, narr, ref, wd, dep in rows:
+        bal = round(bal - (wd or 0) + (dep or 0), 2)
+        c.drawString(40, y, d)
+        c.drawString(100, y, narr)
+        c.drawString(290, y, ref)
+        c.drawString(370, y, d)
+        if wd:
+            c.drawRightString(470, y, f"{wd:,.2f}")
+        if dep:
+            c.drawRightString(530, y, f"{dep:,.2f}")
+        c.drawRightString(590, y, f"{bal:,.2f}")
+        y -= 16
+    c.save()
+    return buf.getvalue()
+
+
+def test_statement_pdf_end_to_end(client):
+    _, h, _ = signup(client)
+    assert client.post("/api/m/privacy/consents", headers=h, json={"purpose": "bank_statement", "granted": True}).status_code == 200
+    r = client.post("/api/m/statements/upload", headers=h, files={"file": ("st.pdf", _statement_pdf(), "application/pdf")})
+    assert r.status_code == 200, r.text
+    s = r.json()
+    assert s["bank"] == "HDFC Bank" and s["account_last4"] == "4821" and s["reconciled_pct"] == 100.0
+    assert s["monthly_salary"] == 75000 and s["emi_total"] == 12500 and s["months"] == 3
+    assert "50100234564821" not in json.dumps(s)  # the full account number is never kept
+    assert client.get("/api/m/statements/latest", headers=h).json()["monthly_salary"] == 75000
+    assert client.delete("/api/m/statements", headers=h).json()["deleted"] == 1
+
+
+def test_password_protected_statement(client):
+    _, h, _ = signup(client)
+    client.post("/api/m/privacy/consents", headers=h, json={"purpose": "bank_statement", "granted": True})
+    pdf = _statement_pdf(password="DOB0101")
+    r = client.post("/api/m/statements/upload", headers=h, files={"file": ("st.pdf", pdf, "application/pdf")})
+    assert r.status_code == 422 and r.json()["detail"] == "password_required"
+    r = client.post("/api/m/statements/upload", headers=h, files={"file": ("st.pdf", pdf, "application/pdf")}, data={"password": "DOB0101"})
+    assert r.status_code == 200 and r.json()["monthly_salary"] == 75000
+
+
+def test_statement_drives_the_budget(client, monkeypatch):
+    monkeypatch.setattr(el, "load_offers", lambda path=el.DATA: OFFERS)
+    _, h, _ = signup(client, ai=True)
+    client.post("/api/m/privacy/consents", headers=h, json={"purpose": "bank_statement", "granted": True})
+    client.post("/api/m/credit/report", headers=h, json={"bureau": "CRIF", "score": 790, "accounts": []})
+    client.post("/api/m/statements/upload", headers=h, files={"file": ("st.pdf", _statement_pdf(), "application/pdf")})
+    for field, value in (("loan_purpose", "medical"), ("loan_urgency", "now"), ("employment_type", "salaried")):
+        r = client.post("/api/m/loans/answer", headers=h, json={"field": field, "value": value, "product": "personal_loan"}).json()
+    assert r["action"]["type"] == "offers"  # income and living costs came from the statement: no more questions
+    b = r["action"]["basis"]["budget"]
+    assert b["income"] == 75000 and b["income_source"].startswith("salary credits")
+    # spending per month = 12,500 + 18,000 + 4,210 (int of 4210.50) = 34,710; minus EMI 12,500 = 22,210 living costs
+    assert b["expenses"] == 22210
+    assert any(s["kind"] == "statement" for s in r["action"]["sources"])
+
+
+def test_apply_records_the_application_and_links_to_the_lender(client, monkeypatch):
+    monkeypatch.setattr(el, "load_offers", lambda path=el.DATA: OFFERS)
+    _, h, _ = signup(client, ai=True)
+    r = client.post("/api/m/loans/apply", headers=h, json={"slug": "alpha-bank", "product": "personal_loan", "amount": 300000})
+    assert r.status_code == 200
+    a = r.json()["action"]
+    assert a["type"] == "application" and a["url"] == OFFERS[0]["source_url"] and a["status"] == "started"
+    apps = client.get("/api/m/loans/applications", headers=h).json()
+    assert apps[0]["lender"] == "Alpha Bank" and apps[0]["amount"] == 300000
+    assert client.put(f"/api/m/loans/applications/{apps[0]['id']}", headers=h, json={"status": "approved"}).json()["status"] == "approved"
+    assert client.put(f"/api/m/loans/applications/{apps[0]['id']}", headers=h, json={"status": "hacked"}).status_code == 422
+    assert client.post("/api/m/loans/apply", headers=h, json={"slug": "nobody", "product": "personal_loan"}).status_code == 404
+    assert client.get("/api/m/chat", headers=h).json()[-1]["action"]["type"] == "application"

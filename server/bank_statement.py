@@ -106,6 +106,39 @@ def _rows(text: str) -> List[Dict[str, Any]]:
     return rows
 
 
+_INNER_DATE = re.compile(r"\d{2}[/\-.]\d{2}[/\-.](?:20\d{2}|\d{2})|\d{1,2}[\s\-][A-Za-z]{3}[\s\-](?:20\d{2}|\d{2})")
+_WELL_COMMA = re.compile(r"(?:[1-9]\d?(?:,\d{2})+,\d{3}|[1-9]\d{0,2},\d{3}|[1-9]\d{0,2}(?:,\d{3})+)\.\d{2}")  # 1,00,000.00 / 12,500.00 / 100,000.00
+_WELL_PLAIN = re.compile(r"(?:[1-9]\d*|0)\.\d{2}")
+
+
+def _amount_runs(text: str):
+    """Money amounts in a row, each as the list of ways it can be read (longest first), plus the narration.
+
+    PDF text often glues columns: '75,000.00100,000.00' (deposit + balance), '05/08/2612,500.00' (value date + amount),
+    '00000041223375,000.00' (reference number + amount). Dates are removed, amounts are split after their paise, and
+    a run of digits glued to an amount is offered as every well-formed reading; the balance check chooses."""
+    t = _INNER_DATE.sub(" ", text)
+    t = re.sub(r"(\.\d{2})(?=[\d,])", r"\1 ", t)
+    runs = []
+    first = None
+    for m in re.finditer(r"[\d,]*\d\.\d{2}(?!\d)", t):
+        s = m.group(0)
+        opts = []
+        well = _WELL_COMMA if "," in s else _WELL_PLAIN
+        for i in range(len(s)):
+            if s[i].isdigit() and (i == 0 or s[i - 1] != ",") and well.fullmatch(s[i:]):
+                v = _money(s[i:])
+                if v > 0 and v not in opts:
+                    opts.append(v)
+        if opts:
+            runs.append(opts)
+            if first is None:
+                first = m.start()
+    narr = t[:first].strip() if first is not None else t.strip()
+    narr = re.sub(r"\s*\d{6,}\s*$", "", narr)  # trailing reference number
+    return runs, narr
+
+
 def parse(text: str) -> Dict[str, Any]:
     bank = next((n for n, p in BANKS if re.search(p, text[:4000], re.I)), None)
     acct = re.search(r"(?:A/?C|Account)\s*(?:No\.?|Number)?\s*[:\-]?\s*[X*\d\s]*?(\d{4})\b", text[:4000], re.I)
@@ -114,27 +147,33 @@ def parse(text: str) -> Dict[str, Any]:
     tx: List[Dict[str, Any]] = []
     candidates = 0
     for r in _rows(text):
-        amts = [m.group(0) for m in _AMT.finditer(r["text"])]
-        if len(amts) < 2:
+        runs, narr = _amount_runs(r["text"])
+        if len(runs) < 2:
             continue
         candidates += 1
-        bal = _money(amts[-1])
-        if re.search(r"\b(?:Dr|DR)\s*$", r["text"]):  # balances printed with Dr are overdrawn
-            bal = -abs(bal)
-        narr = _AMT.split(r["text"])[0].strip()
+        overdrawn = bool(re.search(r"\b(?:Dr|DR)\s*$", r["text"]))  # balances printed with Dr are overdrawn
+        bal_opts = [(-v if overdrawn else v) for v in runs[-1]]
         hit = None
         if prev is not None:
-            for a in amts[:-1][::-1]:
-                v = _money(a).copy_abs()
-                if prev + v == bal:
-                    hit = ("credit", v)
-                    break
-                if prev - v == bal:
-                    hit = ("debit", v)
+            # columns glued together by the PDF can be read more than one way; the balance arithmetic picks the right one
+            for bal in bal_opts:
+                for opts in runs[:-1][::-1]:
+                    for v in opts:
+                        if prev + v == bal:
+                            hit = ("credit", v, bal)
+                        elif prev - v == bal:
+                            hit = ("debit", v, bal)
+                        if hit:
+                            break
+                    if hit:
+                        break
+                if hit:
                     break
         if hit:
-            tx.append({"date": r["date"], "narration": narr[:120], "type": hit[0], "amount": hit[1], "balance": bal})
-        prev = bal
+            tx.append({"date": r["date"], "narration": narr[:120], "type": hit[0], "amount": hit[1], "balance": hit[2]})
+            prev = hit[2]
+        else:
+            prev = bal_opts[0]
     if candidates < 5:
         raise StatementError("not_statement", "This doesn't look like a bank statement. Upload the account statement PDF from your bank.")
     # the first row has no previous balance unless an opening balance is printed; allow for it

@@ -234,6 +234,8 @@ def report_flags(rep: Optional[dict]) -> Dict[str, Any]:
 
 def expenses(told: Dict[str, Any], statement: Optional[dict] = None, emi_total: int = 0) -> Tuple[Optional[int], str]:
     """Monthly living costs. From the bank statement: average monthly spending minus EMIs (exact); else what the user told."""
+    if statement and statement.get("monthly_lifestyle") is not None:
+        return int(statement["monthly_lifestyle"]), f"living costs in your bank statement ({statement.get('lifestyle_months')} full months)"
     if statement and statement.get("outflow_by_month"):
         months = list(statement["outflow_by_month"].values())
         if months:
@@ -342,7 +344,10 @@ def match(product: str, rep: dict, told: Dict[str, Any], statement: Optional[dic
             if score is not None:
                 pts += 2 if score >= ref + 50 else (1 if score >= ref else -1)
             if foir_after is not None and foir_cap:
-                pts += 1 if foir_after <= foir_cap - 10 else (0 if foir_after <= foir_cap else -2)
+                if amount:
+                    pts += 1 if foir_after <= foir_cap - 10 else (0 if foir_after <= foir_cap else -2)
+                elif max_amt:
+                    pts += 1  # no amount asked: the card is sized to fit the budget, so it sits at the limit by design
             if flags["late_open"] or flags["overdue"]:
                 pts -= 2
             if flags["written_off"] or flags["settled"]:
@@ -513,7 +518,8 @@ def reply_text(res: Dict[str, Any], lang: str) -> str:
     rows.append((t["emis"], inr(b["obligations"]["total"])))
     if bud.get("expenses") is not None:
         rows += [(t["exp"], inr(bud["expenses"])), (t["left"], inr(bud["left_before_loan"])), (t["newemi"], inr(bud["max_new_emi"]))]
-    table = "| | |\n|---|---|\n" + "\n".join(f"| {k} | {v} |" for k, v in rows)
+    head = {"english": ("Your numbers", "Amount"), "hinglish": ("Aapke numbers", "Amount"), "hindi": ("आपके आँकड़े", "राशि")}.get(lang, ("Your numbers", "Amount"))
+    table = f"| {head[0]} | {head[1]} |\n|---|---|\n" + "\n".join(f"| {k} | {v} |" for k, v in rows)
     parts = [t["basis"].format(src=src) + ":", table]
     if not ok:
         parts.append(t["none"].format(label=label))
