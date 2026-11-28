@@ -75,9 +75,16 @@ async def web_report(request: Request, u=Depends(current_user)):
             raise HTTPException(400, "This file is not an Experian or CRIF report we can read.")
     elif data.startswith(b"%PDF"):
         from mobile_api import _parse_pdf
-        draft = _parse_pdf(data, (form.get("password") or "").strip())
+        try:
+            draft = _parse_pdf(data, (form.get("password") or "").strip())
+        except HTTPException as e:
+            if e.detail == "password_required":
+                raise HTTPException(422, "This PDF is password-protected. Enter its password (often your date of birth or PAN, as the bureau's email says) and upload again.")
+            raise
         if draft.get("score") is None and not draft.get("accounts"):
-            raise HTTPException(400, "We could not read this PDF. Upload the bureau's JSON file, or check the PDF password.")
+            log.info("web pdf: text read but no score/accounts found (%d bytes)", len(data))
+            raise HTTPException(400, "We opened this PDF but could not find a credit score or accounts in its layout yet. "
+                                     "Please upload the same report as the bureau's JSON file, or send the PDF to support@fikarta.com so we can add its layout.")
     else:
         raise HTTPException(400, "Upload your report as the bureau's PDF or JSON file (Experian or CRIF).")
     draft["source"] = "web_upload"

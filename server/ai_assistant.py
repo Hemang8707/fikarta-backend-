@@ -539,6 +539,10 @@ def build_messages(history: List[dict], question: str, facts: Dict[str, Any], so
     )
     kind = reply_language(question, lang)
     system += "\n\nLANGUAGE (most important): " + LANG_RULE[kind] + "The RELATED line must be in the same language."
+    # repeated last, where models follow it most reliably: lists of items with details are tables, not bullets
+    system += ("\n\nFORMAT CHECK before you answer: if your answer names two or more items (loans, cards, accounts, months, lenders) and gives "
+               "any detail for each (amount, limit, balance, EMI, rate, date, status), you MUST write them as a Markdown table, one row per item, "
+               "with a one-line summary above it (count or total). Do not use bullets for such lists. A single item or a plain yes/no needs no table.")
     msgs = [{"role": m["role"], "content": m["content"]} for m in history[-8:] if m.get("role") in ("user", "assistant")]
     # the reply language is repeated next to the question itself: models follow it far more reliably there
     hint = {"hinglish": "\n\n(Jawab Hinglish mein do, Roman script mein.)", "hindi": "\n\n(उत्तर हिंदी में दें।)"}.get(kind, "")
