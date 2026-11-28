@@ -360,6 +360,28 @@ def related_in_language(qs: List[str], kind: str) -> List[str]:
     return good[:3] if len(good) >= 2 else DEFAULT_RELATED[kind]
 
 
+_OFFER = re.compile(r"^\s*\**\s*OFFER\s*\**\s*:\s*(.+?)\s*$", re.M | re.I)
+YES_CHIP = {"english": "Yes, do it", "hinglish": "Haan, kar do", "hindi": "हाँ, कीजिए"}
+
+
+def _offer_kept(text: str) -> bool:
+    """The offer survives only if the final answer still ends with a question (the figure check may trim lines)."""
+    last = [ln for ln in (text or "").strip().split("\n") if ln.strip()][-1:] or [""]
+    return last[0].rstrip(" .").endswith("?") or last[0].rstrip().endswith("?")
+
+
+def mark_offer(text: str):
+    """Keeps the model's 'OFFER: ...' line in the answer (so the figure and language checks cover it) without the label.
+    Returns (text, offered)."""
+    m = _OFFER.search(text or "")
+    if not m:
+        return text, False
+    offer = m.group(1).strip()
+    if len(offer) < 6:
+        return (text[:m.start()] + text[m.end():]).strip(), False
+    return (text[:m.start()] + offer + text[m.end():]).strip(), True
+
+
 _DRAFT_FOR = re.compile(r"^\s*\**\s*DRAFT_FOR\s*\**\s*:\s*(.+?)\s*$", re.M | re.I)
 
 
@@ -529,6 +551,12 @@ def build_messages(history: List[dict], question: str, facts: Dict[str, Any], so
         "refund, recovery calls, card blocked, statement needed) or asks you to write to them, first explain the options in short, then offer to draft an email, "
         "and add a line 'DRAFT_FOR: <exact lender name from the report or the user>' just before the RELATED line. Never claim an email was sent. "
         "Fikarta can draft and send it only after the user confirms. Do not add this line for general questions.\n"
+        "FOLLOW-UP OFFER: end the answer with one line that starts with 'OFFER:' and offers ONE concrete next thing you can do for this user right now, "
+        "as a short yes/no question in the user's language, for example 'OFFER: Should I work out how much you would save by closing the Shriram loan first?', "
+        "'OFFER: Shall I show your HDFC payments month by month?', 'OFFER: Want me to draft an email to Kotak asking for the NOC?'. "
+        "Offer only what you can actually do with this user's data (a calculation, a comparison, a month-by-month view, explaining a score factor, "
+        "drafting an email to a lender). Skip the OFFER line for greetings, refusals and when the user just said no. "
+        "If the user replies yes to your previous offer, do exactly what you offered, using the conversation so far.\n"
         "RELATED QUESTIONS: after the answer, add one last line that starts with 'RELATED:' followed by exactly 3 short questions the user could ask next "
         "about their own credit or this topic, separated by ' | ', written in the same language and style as your answer. "
         "Each question under 10 words, answerable by you, no numbers from the report. This line does not count toward the length limit.\n\n"
@@ -905,6 +933,7 @@ def answer(history: List[dict], question: str, facts: Dict[str, Any], lang: str 
         raise AssistantUnavailable()
     text, related = split_related(text)
     text, draft_for = split_draft_offer(text)
+    text, offered = mark_offer(text)
     kind = reply_language(question, lang)
     if not _in_language(text, kind):
         log.info("reply language mismatch (%s); rewriting", kind)
@@ -916,9 +945,10 @@ def answer(history: List[dict], question: str, facts: Dict[str, Any], lang: str 
         if t2:
             t2, r2 = split_related(t2)
             t2, d2 = split_draft_offer(t2)
+            t2, o2 = mark_offer(t2)
             draft_for = draft_for or d2
             if _in_language(t2, kind):
-                text, model, prov, related = t2, m2, p2, (r2 or related)
+                text, model, prov, related, offered = t2, m2, p2, (r2 or related), o2
     # figure check: every rupee amount must come from what the model was given (never from its own earlier replies)
     import grounding
     given = [json.dumps(facts, ensure_ascii=False), question] + [d.get("text", "") for d in user_context] \
@@ -938,6 +968,8 @@ def answer(history: List[dict], question: str, facts: Dict[str, Any], lang: str 
         if text2:
             text2, related2 = split_related(text2)
             text2, d3 = split_draft_offer(text2)
+            text2, o3 = mark_offer(text2)
+            offered = o3
             draft_for = draft_for or d3
             text, model, prov = text2, model2, prov2
             related = related2 or related
@@ -968,4 +1000,5 @@ def answer(history: List[dict], question: str, facts: Dict[str, Any], lang: str 
     citations += [{"n": f"U{n}", "title": user_context[n - 1]["title"], "kind": "Your data", "url": None, "ref": user_context[n - 1]["key"]} for n in used_u]
     return {"reply": text, "citations": citations, "provider": prov, "model": model, "sources": sources,
             "latency_ms": int((time.time() - t0) * 1000), "figure_check": check,
-            "suggestions": related_in_language(related, kind), "draft_for": None if web else draft_for}
+            "suggestions": ([YES_CHIP[kind]] + related_in_language(related, kind)[:2]) if offered and _offer_kept(text) else related_in_language(related, kind),
+            "draft_for": None if web else draft_for, "offered": bool(offered and _offer_kept(text))}

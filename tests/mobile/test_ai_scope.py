@@ -205,3 +205,23 @@ def test_regular_payments_fill_missing_emis_and_total_is_exact():
 def test_hinglish_estimates_are_checked():
     import grounding
     assert grounding.ungrounded("KOTAK Car Loan ki monthly payment lagbhag ₹8,000 hai", ["balance 699843 paid 11391 8478 2620"]) == [8000]
+
+
+
+def test_follow_up_offer_and_yes_chip(client, monkeypatch):
+    monkeypatch.setattr(ai_assistant, "provider", lambda: "groq")
+    monkeypatch.setattr(ai_assistant, "_groq_json", lambda *a, **k: None)
+    monkeypatch.setattr(ai_assistant, "_call_groq", lambda s, m: (
+        "Your report shows one loan.\nOFFER: Should I show its payments month by month?\n"
+        "RELATED: What is my score? | Any late payments? | My card limit?"))
+    _, h, _ = signup(client, ai=True)
+    r = client.post("/api/m/chat", headers=h, json={"message": "what loans do I have"}).json()
+    assert r["reply"].endswith("Should I show its payments month by month?") and "OFFER" not in r["reply"]
+    assert r["suggestions"] == ["Yes, do it", "What is my score?", "Any late payments?"]
+
+
+def test_no_offer_means_plain_related_questions():
+    text, offered = ai_assistant.mark_offer("Your score is 750.")
+    assert text == "Your score is 750." and offered is False
+    text, offered = ai_assistant.mark_offer("Done.\nOFFER: Shall I compare your two loans?")
+    assert text == "Done.\nShall I compare your two loans?" and offered is True
