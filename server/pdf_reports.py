@@ -133,6 +133,14 @@ def parse_crif_pdf(text: str) -> Dict[str, Any]:
             "written_off_amount": wo, "settlement_amount": _money(f.get("Settlement Amt", "")),
             "ownership": f.get("Ownership", "").strip().title() or None, "lender_type": f.get("Lender Type", "").strip() or None,
             "suit_filed": None, "payment_history": hist,
+            # every remaining field the report prints, so questions about them can be answered from the report
+            "cash_limit": _money(f.get("Cash Limit", "")) if card else None,
+            "high_credit": high if card else None,
+            "installment_frequency": (emi_raw.split("/")[1].strip() if "/" in emi_raw else None) or None,
+            "principal_writeoff_amount": _money(f.get("Principal Writeoff Amt", "")),
+            "write_off_date": _date(f.get("Write off Date", "")),
+            "in_dispute": (f.get("Account in Dispute", "").strip() or None),
+            "occupation_reported": (f.get("Occupation", "").strip().title() or None),
         })
 
     enquiries = []
@@ -159,14 +167,31 @@ def parse_crif_pdf(text: str) -> Dict[str, Any]:
         keys_a = ["outstanding_total", "outstanding_secured", "outstanding_unsecured", "sanctioned_total", "disbursed_total", "overdue_total"]
         summary.update({k: int(v) for k, v in zip(keys_c, counts) if v.isdigit()})
         summary.update({k: _money(v) for k, v in zip(keys_a, amts)})
+    gm = re.search(r"NUM-GRANTORS\s+NUM-GRANTORS-ACTIVE\s+NUM-GRANTORS-DELINQ\s+NUM-GRANTORS-PRIMARY\s*\n\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)", t)
+    if gm:
+        summary.update({"lenders_total": int(gm.group(1)), "lenders_active": int(gm.group(2)), "lenders_delinquent": int(gm.group(3)),
+                        "lenders_primary": int(gm.group(4))})
+    employment_history = []
+    eh = re.search(r"Employment Details\s*\nOccupation First Reported Last Reported Type Source Indicator\s*\n(.*?)(?:\n\s*Disclaimer|\Z)", t, re.S)
+    if eh:
+        for line in eh.group(1).split("\n"):
+            mm2 = re.match(r"\s*([A-Z][A-Z /]+?)\s+(\d{2}/\d{2}/\d{4})\s+(\d{2}/\d{2}/\d{4})\s+(.+?)\s+([A-Z]{3})\s*$", line)
+            if mm2:
+                employment_history.append({"occupation": mm2.group(1).title(), "first_reported": _date(mm2.group(2)),
+                                           "last_reported": _date(mm2.group(3)), "account_type": mm2.group(4).strip(), "lender_type": mm2.group(5)})
     occs = [o for o in (_fields(m2.group(0)).get("Occupation", "") for m2 in re.finditer(r"Occupation:[^\n]*", t))]
     occ = next((o for o in occs if o and o.strip().lower() not in ("others", "other", "na", "-")), None)
     inc = re.search(r"Income/Frq:\s*₹\s*([\d,]+)\s*(Monthly|Annual|Yearly)?", t)
-    profile = {"employment": occ.strip().title() if occ else None,
+    profile = {"employment_history": employment_history or None,
+               "employment": occ.strip().title() if occ else None,
                "stated_income": _money(inc.group(1)) if inc else None,
                "income_frequency": (inc.group(2) or "").title() or None if inc else None}
     if not accounts:
         issues.append({"severity": "WARNING", "code": "NO_ACCOUNTS_READ", "message": "No accounts could be read from this PDF."})
+    grade = re.search(r"PERFORM\s+CONSUMER\s+([\d.]+)\s+300-900\s+\d{3}\s+([A-Z][A-Z+-]?)\b", t)
+    if grade:
+        summary["score_version"] = grade.group(1)
+        summary["score_grade"] = grade.group(2)
     return {"source": "upload", "bureau": "CRIF High Mark", "score": score, "score_model": "CRIF PERFORM Consumer",
             "report_date": rdate or dt.date.today().isoformat(), "report_id": ref, "accounts": accounts, "enquiries": enquiries,
             "profile": profile, "bureau_summary": summary, "score_factors": [], "issues": issues,

@@ -1599,6 +1599,11 @@ def _account_facts(accts: List[dict]) -> Dict[str, Any]:
             "Interest rate (percent)": a.get("interest_rate"), "Last payment date": a.get("last_payment_date"),
             "Tenure (months)": a.get("tenure_months"), "Written off (rupees)": a.get("written_off_amount"),
             "Settled for (rupees)": a.get("settlement_amount"), "Suit filed": a.get("suit_filed"),
+            "Cash limit (rupees)": a.get("cash_limit"), "High credit (rupees)": a.get("high_credit"),
+            "Instalment frequency": a.get("installment_frequency"), "Last payment amount (rupees)": a.get("last_payment_amount"),
+            "Reported by lender on": a.get("reported_date"), "Ownership": a.get("ownership"), "Lender type code": a.get("lender_type"),
+            "Account number (masked)": a.get("account_no"), "Principal written off (rupees)": a.get("principal_writeoff_amount"),
+            "Write-off date": a.get("write_off_date"), "In dispute": a.get("in_dispute"), "Occupation reported by lender": a.get("occupation_reported"),
             "Last 3 months (newest first)": "; ".join(
                 f"{h['month']}: " + ", ".join(x for x in (
                     f"paid {h['paid']}" if h.get("paid") not in (None, "") else "paid NA",
@@ -1618,6 +1623,11 @@ def _account_facts(accts: List[dict]) -> Dict[str, Any]:
         "Closed accounts": len(closed),
         "Closed accounts with late payments, overdue, settlement or write-off": [full(a) for a in flagged],
         "Closed accounts with a clean record": len(closed) - len(flagged),
+        # one compact row per clean closed account, so 'when did I close X' or 'how much was X' is answered from the report
+        "Closed accounts with a clean record (lender | type | opened | closed | sanctioned or limit, rupees)": [
+            " | ".join(str(x) for x in (a["lender"], a["type"], a.get("opened") or "NA", a.get("closed_date") or "NA",
+                                        a.get("sanctioned") or a.get("limit") or "NA"))
+            for a in closed if a not in flagged] or None,
         "Total EMI of open loans where the report shows the EMI (rupees, computed exactly)": str(sum(known)) if known else None,
         "Open loans whose EMI the report does not show": len(emis) - len(known),
     }
