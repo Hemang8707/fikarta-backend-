@@ -52,7 +52,7 @@ def load_ai_env():
         k = k.strip()
         if k in ("GROQ_API_KEY", "ANTHROPIC_API_KEY", "FIKARTA_GROQ_MODEL", "FIKARTA_AI_MODEL", "GEMINI_API_KEY", "FIKARTA_GEMINI_MODEL",
                  "SUREPASS_TOKEN", "SUREPASS_ENV", "SUREPASS_COOLDOWN_DAYS", "SUREPASS_DAILY_CAP",
-                 "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI", "ADMIN_TOKEN") and not os.environ.get(k):
+                 "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI", "ADMIN_TOKEN", "MAIL_TEST_RECIPIENT") and not os.environ.get(k):
             os.environ[k] = v.strip().strip('"').strip("'")
 
 
@@ -525,8 +525,9 @@ def build_messages(history: List[dict], question: str, facts: Dict[str, Any], so
         "2b. Never estimate, assume or invent any amount that is not given in FACTS or USER CONTEXT (for example an EMI, an interest rate, family expenses or a loan amount). "
         "If an amount you need is not known, say so and ask the user for it. You may do simple arithmetic only on amounts that are given "
         "(for example 40% of a stated income) and must say it is a rough guide.\n"
-        "3. General knowledge (rules, rights, how scores work, what a term means) must come from SOURCES. Cite the source number in square brackets, like [S2]. "
-        "If SOURCES do not cover the question, say you do not have a reliable source for that.\n"
+        "3. General knowledge (how credit scores work, RBI rules and your rights, what a term means): explain briefly from well-established knowledge, "
+        "without citations. Never state a specific number that is not in FACTS or USER CONTEXT (no typical rates, fees, limits or lender terms); "
+        "if a number is needed, say it depends on the lender and ask for or point to the user's own data.\n"
         "4. Fikarta has no approved policy for loan eligibility, approval chances, interest rates for this user, or predicted score changes. If asked, say Fikarta cannot determine that "
         "and point to the relevant screen (Loan offers, Plan, Score simulator, Disputes).\n"
         "5. Never ask for passwords, OTPs, card numbers, CVV or the full PAN. You cannot move money, apply for loans or contact lenders.\n"
@@ -900,13 +901,9 @@ def answer(history: List[dict], question: str, facts: Dict[str, Any], lang: str 
     if prov is None:
         raise AssistantUnavailable()
     t0 = time.time()
-    import site_data
-    if web:
-        sources = []  # website: answers come from the user's own report (and plain arithmetic) only
-    else:
-        exact = site_data.DATA.lookup(queries or [question])
-        found = search_sources(queries or [question], lang)
-        sources = (exact + [x for x in found if x["url"] not in {e["url"] for e in exact}])[:7]
+    # Fikarta website content is never used as a source, in the app or on the website: the user's numbers come only from
+    # their own data (report, statement, what they told Fikarta); general explanations come from the model's knowledge.
+    sources = []
     user_context = user_context or []
     system, msgs = build_messages(history, question, facts, sources, lang, user_context)
     if web:

@@ -36,7 +36,7 @@ def test_guarded_question_never_reaches_the_model(client, monkeypatch):
     assert r.status_code == 200 and "can't share" in r.json()["reply"] and called == []
 
 
-def test_database_figures_reach_the_model_as_sources(client, monkeypatch):
+def test_website_content_never_reaches_the_model(client, monkeypatch):
     seen = {}
     monkeypatch.setattr(ai_assistant, "provider", lambda: "groq")
     monkeypatch.setattr(ai_assistant, "_groq_json", lambda *a, **k: None)
@@ -50,9 +50,11 @@ def test_database_figures_reach_the_model_as_sources(client, monkeypatch):
     _, h, _ = signup(client, ai=True)
     r = client.post("/api/m/chat", headers=h, json={"message": "Axis bank vs HDFC bank interest rate"})
     assert r.status_code == 200
-    if site_data.DATA.lenders:
-        assert "Fikarta data: Axis Bank vs HDFC Bank" in seen["system"] or "Fikarta data: HDFC Bank vs Axis Bank" in seen["system"]
-        assert "under 90 words" in seen["system"] and "ONE short question" in seen["system"]
+    # Fikarta website content is never a source: nothing from the site database reaches the model, and the
+    # model's [S1] marker is removed because no sources were given
+    assert "Fikarta data:" not in seen["system"] and "(no matching sources)" in seen["system"]
+    assert "[S1]" not in r.json()["reply"] and r.json()["citations"] == []
+    assert "under 90 words" in seen["system"] and "ONE short question" in seen["system"]
 
 
 def test_section_tags_and_loose_punctuation_are_cleaned(client, monkeypatch):

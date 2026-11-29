@@ -48,6 +48,17 @@ log = logging.getLogger("fikarta.mail")
 
 GMAIL_SCOPES = "openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send"
 
+# TESTING MODE: every email Fikarta sends goes to this one internal address, never to a bank or NBFC. The draft
+# still shows the bank's real address, and the email body says who it was meant for. Set MAIL_TEST_RECIPIENT=off
+# in the server .env to send to the real recipient once the flow is approved.
+def test_recipient() -> Optional[str]:
+    v = (os.getenv("MAIL_TEST_RECIPIENT") or "bhuvan.kumar@fikarta.com").strip()
+    return None if v.lower() in ("off", "none", "false", "0") else v
+
+
+def gmail_linked(c, uid: int) -> bool:
+    return bool(c.execute("SELECT 1 FROM gmail_links WHERE user_id=?", (uid,)).fetchone()) and _consented(c, uid)
+
 
 # ------------------------------------------------------------------ drafting
 def _account_for(rep: Optional[dict], lender: str, ref: Optional[str]) -> Optional[dict]:
@@ -301,7 +312,7 @@ def mail_status(u=Depends(current_user)):
     try:
         g = c.execute("SELECT email, connected_at, last_sync FROM gmail_links WHERE user_id=?", (u["id"],)).fetchone()
         n = c.execute("SELECT COUNT(*) FROM bank_emails WHERE user_id=?", (u["id"],)).fetchone()[0]
-        return {"gmail_available": gmail_configured(), "connected": bool(g), "email": g["email"] if g else None,
+        return {"gmail_available": gmail_configured(), "connected": bool(g), "test_recipient": test_recipient(), "email": g["email"] if g else None,
                 "connected_at": g["connected_at"] if g else None, "last_sync": g["last_sync"] if g else None, "bank_emails": n,
                 "pending_drafts": [_draft_out(r) for r in c.execute("SELECT * FROM email_drafts WHERE user_id=? AND status='draft' ORDER BY id DESC LIMIT 5", (u["id"],))]}
     finally:
@@ -335,7 +346,8 @@ def create_draft(c, u, lender: str, problem: str, account_ref: Optional[str] = N
     out = _draft_out(c.execute("SELECT * FROM email_drafts WHERE id=?", (cur.lastrowid,)).fetchone())
     out["other_addresses"] = [x["email"] for x in cs[1:5]]
     out["purpose"] = purpose or "general"
-    out["gmail_connected"] = bool(c.execute("SELECT 1 FROM gmail_links WHERE user_id=?", (u["id"],)).fetchone())
+    out["gmail_connected"] = gmail_linked(c, u["id"])
+    out["test_recipient"] = test_recipient()
     return out
 
 
@@ -343,6 +355,8 @@ def create_draft(c, u, lender: str, problem: str, account_ref: Optional[str] = N
 def mail_draft(body: DraftIn, u=Depends(current_user)):
     c = db()
     try:
+        if not gmail_linked(c, u["id"]):
+            raise HTTPException(409, "gmail_not_connected")
         out = create_draft(c, u, body.lender, body.problem, body.account_ref)
         c.commit()
         return out
@@ -380,7 +394,8 @@ def mail_edit(did: int, body: DraftEdit, u=Depends(current_user)):
 
 @router.post("/mail/drafts/{did}/send")
 def mail_send(did: int, body: SendIn, u=Depends(current_user)):
-    """Sends ONE confirmed draft. Without Gmail, returns a mailto link so the user's own mail app sends it."""
+    """Sends ONE confirmed draft from the user's connected Gmail (409 gmail_not_connected otherwise). In testing
+    mode it goes only to the internal test address."""
     if body.confirm is not True:
         raise HTTPException(400, "Please confirm before sending")
     c = db()
@@ -393,21 +408,24 @@ def mail_send(did: int, body: SendIn, u=Depends(current_user)):
         if c.execute("SELECT COUNT(*) FROM email_drafts WHERE user_id=? AND status='sent' AND sent_at>=?",
                      (u["id"], (dt.datetime.utcnow() - dt.timedelta(days=1)).isoformat())).fetchone()[0] >= 10:
             raise HTTPException(429, "You have sent 10 emails today. Please try again tomorrow.")
-        linked = c.execute("SELECT 1 FROM gmail_links WHERE user_id=?", (u["id"],)).fetchone()
-        if linked and _consented(c, u["id"]):
-            res = gmail_send(c, u["id"], r["to_addr"], r["subject"], r["body"])
-            if not res:
-                raise HTTPException(503, "gmail_send_failed")
-            c.execute("UPDATE email_drafts SET status='sent', via='gmail', provider_id=?, thread_id=?, sent_at=? WHERE id=?",
-                      (res["id"], res["thread"], now(), did))
-            audit(c, u["id"], "mail_sent", f"gmail:{r['lender'][:40]}:{r['to_addr']}")
-            c.commit()
-            return {"status": "sent", "via": "gmail", "to": r["to_addr"]}
-        link = f"mailto:{r['to_addr']}?subject={quote(r['subject'])}&body={quote(r['body'])}"
-        c.execute("UPDATE email_drafts SET status='sent', via='mail_app', sent_at=? WHERE id=?", (now(), did))
-        audit(c, u["id"], "mail_handed_to_app", f"{r['lender'][:40]}:{r['to_addr']}")
+        if not gmail_linked(c, u["id"]):
+            # Fikarta sends only from the user's connected Gmail; it never hands the email to another app
+            raise HTTPException(409, "gmail_not_connected")
+        test_to = test_recipient()
+        send_to, subj, text = r["to_addr"], r["subject"], r["body"]
+        if test_to:
+            send_to = test_to
+            subj = f"[TEST] {subj}"
+            text = (f"TEST EMAIL from Fikarta. In live use this would go to {r['to_addr']} ({r['lender']}).\n"
+                    f"--------------------------------------------------------------\n\n{text}")
+        res = gmail_send(c, u["id"], send_to, subj, text)
+        if not res:
+            raise HTTPException(503, "gmail_send_failed")
+        c.execute("UPDATE email_drafts SET status='sent', via='gmail', provider_id=?, thread_id=?, sent_at=? WHERE id=?",
+                  (res["id"], res["thread"], now(), did))
+        audit(c, u["id"], "mail_sent", f"gmail:{r['lender'][:40]}:{send_to}" + (" (test)" if test_to else ""))
         c.commit()
-        return {"status": "open_mail_app", "via": "mail_app", "mailto": link, "to": r["to_addr"]}
+        return {"status": "sent", "via": "gmail", "to": send_to, "intended_to": r["to_addr"], "test_mode": bool(test_to)}
     finally:
         c.close()
 

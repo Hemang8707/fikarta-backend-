@@ -1892,8 +1892,23 @@ def chat(body: ChatIn, bg: BackgroundTasks, u=Depends(current_user)):
         bg.add_task(_remember, u["id"], question, res["reply"])
         out = {"reply": res["reply"], "citations": res["citations"], "suggestions": res.get("suggestions") or []}
         if res.get("draft_for"):
+            import mail_assist
+            if not mail_assist.gmail_linked(c, u["id"]):
+                # emails are sent only from the user's own Gmail: connect it first, then Fikarta AI writes and sends
+                kind_ = ai_assistant.reply_language(body.message, lang)
+                note = {"english": "To write and send this email for you, I need your Gmail connected first. Tap Connect Gmail below; "
+                                   "after that, ask me again and I'll draft it for you to review and send.",
+                        "hinglish": "Yeh email aapke liye likh kar bhejne ke liye pehle aapka Gmail connect hona chahiye. Neeche Connect Gmail "
+                                    "dabayein; uske baad mujhse dobara kahein, main draft bana dunga jise aap dekh kar bhej sakte hain.",
+                        "hindi": "यह ईमेल आपके लिए लिखकर भेजने के लिए पहले आपका Gmail कनेक्ट होना चाहिए। नीचे Connect Gmail दबाएँ; "
+                                 "उसके बाद मुझसे दोबारा कहें, मैं ड्राफ़्ट बना दूँगा जिसे आप देखकर भेज सकते हैं।"}.get(kind_, "")
+                out["reply"] = (out["reply"] + "\n\n" + note).strip()
+                out["action"] = {"type": "connect_gmail", "lender": res["draft_for"], "problem": question}
+                c.execute("UPDATE chat_messages SET content=? WHERE id=(SELECT MAX(id) FROM chat_messages WHERE user_id=? AND role='assistant')",
+                          (out["reply"], u["id"]))
+                c.commit()
+                return out
             if _WRITE_ASK.search(body.message or ""):
-                import mail_assist
                 try:
                     out["action"] = {"type": "draft", "draft": mail_assist.create_draft(c, u, res["draft_for"], question)}
                     c.commit()

@@ -272,7 +272,9 @@ class TestRAG:
         monkeypatch.setattr(ai_assistant, "_call_groq", fake_groq)
         monkeypatch.setattr(ai_assistant.KB, "search", lambda q, k=5, lang="en": [{"title": "CIBIL score", "kind": "Glossary", "url": "/glossary/cibil", "text": "A 3-digit number"}])
         res = ai_assistant.answer([], "How is my score?", {"Has a credit report on Fikarta": True, "Credit score": 712}, "en")
-        assert "[S9]" not in res["reply"] and res["citations"] == [{"n": 1, "title": "CIBIL score", "kind": "Glossary", "url": "/glossary/cibil"}]
+        # website articles are never sources: the glossary hit is not sent, and invented [S#] markers are dropped
+        assert "[S1]" not in res["reply"] and "[S9]" not in res["reply"] and res["citations"] == []
+        assert "A 3-digit number" not in seen["system"]
         assert '"Credit score": 712' in seen["system"] and "ABCDE1234F" not in seen["system"]
 
     def test_provider_error_fails_closed(self, monkeypatch):

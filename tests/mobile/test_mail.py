@@ -1,5 +1,5 @@
 """Emails to lenders: official addresses, drafting without identifiers reaching the model, confirm-to-send,
-mail-app fallback, Gmail send, bounce recovery and the chat offer."""
+Gmail required (no mail-app fallback), testing-mode recipient, bounce recovery and the chat offer."""
 import json
 
 import pytest
@@ -13,6 +13,15 @@ from mobile_api import db
 
 def _uid(client, h):
     return client.get("/api/m/me", headers=h).json()["id"]
+
+
+def _connect_gmail(client, h):
+    """Consent + a linked Gmail row (what the Google sign-in would leave behind)."""
+    client.post("/api/m/privacy/consents", headers=h, json={"purpose": "email_access", "granted": True})
+    c = db()
+    c.execute("INSERT OR REPLACE INTO gmail_links(user_id,email,refresh_enc,connected_at) VALUES(?,?,?,?)", (_uid(client, h), "u@gmail.com", "x", "2026-11-28"))
+    c.commit()
+    c.close()
 
 
 @pytest.fixture
@@ -65,6 +74,7 @@ def test_draft_fills_identity_after_generation_and_never_sends_it_to_the_model(c
         return {"subject": "Wrong late payment on account {ACCOUNT}", "body": "Dear Sir,\n\nPlease correct my account {ACCOUNT}.\n\nRegards,\n{NAME}\n{PHONE}"}
     monkeypatch.setattr(ai_assistant, "_groq_json", fake)
     _, h, _ = signup(client, ai=True)
+    _connect_gmail(client, h)
     client.put("/api/m/me", headers=h, json={"phone": "9876543210", "last_name": "Verma"})
     r = client.post("/api/m/mail/draft", headers=h, json={"lender": "KOTAK MAHINDRA BANK", "problem": "My PAN ABCPE1234F shows a late payment I never made"})
     assert r.status_code == 201, r.text
@@ -74,14 +84,25 @@ def test_draft_fills_identity_after_generation_and_never_sends_it_to_the_model(c
     assert "ABCPE1234F" not in seen["user"] and "9876543210" not in seen["user"] and "Verma" not in seen["user"]
 
 
-def test_nothing_is_sent_without_confirmation_and_mail_app_fallback(client, monkeypatch, contacts):
+def test_without_gmail_nothing_is_drafted_or_handed_to_another_app(client, monkeypatch, contacts):
     monkeypatch.setattr(ai_assistant, "_groq_json", lambda *a, **k: {"subject": "Hi", "body": "Body {NAME}"})
     _, h, _ = signup(client, ai=True)
+    r = client.post("/api/m/mail/draft", headers=h, json={"lender": "Test Finance Ltd", "problem": "Need NOC"})
+    assert r.status_code == 409 and r.json()["detail"] == "gmail_not_connected"
+
+
+def test_nothing_is_sent_without_confirmation(client, monkeypatch, contacts):
+    monkeypatch.setattr(ai_assistant, "_groq_json", lambda *a, **k: {"subject": "Hi", "body": "Body {NAME}"})
+    sent = []
+    monkeypatch.setattr(mail_assist, "gmail_send", lambda c, uid, to, subj, body: sent.append(to) or {"id": "m1", "thread": "t1"})
+    _, h, _ = signup(client, ai=True)
+    _connect_gmail(client, h)
     d = client.post("/api/m/mail/draft", headers=h, json={"lender": "Test Finance Ltd", "problem": "Need NOC"}).json()
     assert client.post(f"/api/m/mail/drafts/{d['id']}/send", headers=h, json={"confirm": False}).status_code == 400
     assert client.put(f"/api/m/mail/drafts/{d['id']}", headers=h, json={"to_addr": "not an email"}).status_code == 400
+    assert sent == []
     r = client.post(f"/api/m/mail/drafts/{d['id']}/send", headers=h, json={"confirm": True}).json()
-    assert r["status"] == "open_mail_app" and r["mailto"].startswith("mailto:care@testfin.in?subject=Hi")
+    assert r["status"] == "sent" and "mailto" not in r
     assert client.post(f"/api/m/mail/drafts/{d['id']}/send", headers=h, json={"confirm": True}).status_code == 404  # sent once only
 
 
@@ -91,14 +112,13 @@ def test_gmail_send_after_confirmation(client, monkeypatch, contacts):
     monkeypatch.setattr(mail_assist, "gmail_send", lambda c, uid, to, subj, body: sent.append((to, subj)) or {"id": "m1", "thread": "t1"})
     _, h, _ = signup(client, ai=True)
     uid = _uid(client, h)
-    client.post("/api/m/privacy/consents", headers=h, json={"purpose": "email_access", "granted": True})
-    c = db()
-    c.execute("INSERT INTO gmail_links(user_id,email,refresh_enc,connected_at) VALUES(?,?,?,?)", (uid, "u@gmail.com", "x", "2026-11-28"))
-    c.commit()
-    c.close()
+    _connect_gmail(client, h)
     d = client.post("/api/m/mail/draft", headers=h, json={"lender": "Test Finance", "problem": "Need NOC"}).json()
+    assert d["to_addr"] == "care@testfin.in"  # the draft shows the bank's real address
     r = client.post(f"/api/m/mail/drafts/{d['id']}/send", headers=h, json={"confirm": True}).json()
-    assert r == {"status": "sent", "via": "gmail", "to": "care@testfin.in"} and sent == [("care@testfin.in", "Hi")]
+    # testing mode: it is sent ONLY to the internal test address, never to the bank
+    assert r == {"status": "sent", "via": "gmail", "to": "bhuvan.kumar@fikarta.com", "intended_to": "care@testfin.in", "test_mode": True}
+    assert sent == [("bhuvan.kumar@fikarta.com", "[TEST] Hi")]
     # withdrawing the consent disconnects Gmail and deletes its data
     client.post("/api/m/privacy/consents", headers=h, json={"purpose": "email_access", "granted": False})
     c = db()
@@ -142,6 +162,12 @@ def test_chat_offers_a_draft_for_lender_problems(client, monkeypatch):
         "You can ask Kotak to correct it and escalate to the RBI Ombudsman after 30 days.\nDRAFT_FOR: Kotak Mahindra Bank\n"
         "RELATED: What is the RBI Ombudsman? | How long does a correction take? | Will my score go up?"))
     _, h, _ = signup(client, ai=True)
+    # without Gmail: Fikarta AI asks to connect it first
+    r = client.post("/api/m/chat", headers=h, json={"message": "Kotak is showing a late payment I never made"}).json()
+    assert r["action"] == {"type": "connect_gmail", "lender": "Kotak Mahindra Bank", "problem": "Kotak is showing a late payment I never made"}
+    assert "Gmail" in r["reply"] and "DRAFT_FOR" not in r["reply"]
+    # with Gmail connected: the draft offer
+    _connect_gmail(client, h)
     r = client.post("/api/m/chat", headers=h, json={"message": "Kotak is showing a late payment I never made"}).json()
     assert r["action"] == {"type": "offer_draft", "lender": "Kotak Mahindra Bank", "problem": "Kotak is showing a late payment I never made"}
     assert "DRAFT_FOR" not in r["reply"] and len(r["suggestions"]) == 3
@@ -215,6 +241,7 @@ def test_noc_requests_go_to_customer_care_only(client, monkeypatch):
         c.close()
     monkeypatch.setattr(ai_assistant, "_groq_json", lambda *a, **k: {"subject": "Request for NOC", "body": "Please issue the NOC. {NAME}"})
     _, h, _ = signup(client, ai=True)
+    _connect_gmail(client, h)
     d = client.post("/api/m/mail/draft", headers=h, json={"lender": "NOC BANK LIMITED", "problem": "My loan is closed, please send the NOC"}).json()
     assert d["to_addr"] == "customercare@nocbank.in" and d["other_addresses"] == [] and d["purpose"] == "noc"
     assert client.put(f"/api/m/mail/drafts/{d['id']}", headers=h, json={"to_addr": "pno@nocbank.in"}).status_code == 400
@@ -243,6 +270,7 @@ def test_explicit_write_request_shows_the_draft_directly(client, monkeypatch):
     monkeypatch.setattr(ai_assistant, "_call_groq", lambda s, m: "Here is your NOC request to Bank of Baroda.\nDRAFT_FOR: Bank of Baroda\n"
                         "RELATED: How long does a NOC take? | What should a NOC contain? | Do I need the NOC for my score?")
     _, h, _ = signup(client, ai=True)
+    _connect_gmail(client, h)
     r = client.post("/api/m/chat", headers=h, json={"message": "Write an NOC request to Bank of Baroda for my closed loan"}).json()
     a = r["action"]
     assert a["type"] == "draft" and a["draft"]["to_addr"] == "cs.ho@bankofbaroda.bank.in" and a["draft"]["purpose"] == "noc"
@@ -256,3 +284,10 @@ def test_draft_never_borrows_another_lenders_account():
     assert mail_assist._account_for(rep, "Bajaj Finserv", None)["account_no"] == "XXXX1111"
     assert mail_assist._account_for(rep, "Kotak", None)["account_no"] == "XXXX2352"
     assert mail_assist._account_for(rep, "HDFC Bank", None) is None
+
+
+def test_test_recipient_can_be_switched_off(monkeypatch):
+    monkeypatch.delenv("MAIL_TEST_RECIPIENT", raising=False)
+    assert mail_assist.test_recipient() == "bhuvan.kumar@fikarta.com"
+    monkeypatch.setenv("MAIL_TEST_RECIPIENT", "off")
+    assert mail_assist.test_recipient() is None
