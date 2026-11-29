@@ -225,6 +225,8 @@ for r in c.execute("SELECT id, slug, lender_a_slug, lender_b_slug, verdict FROM 
     else:
         head = f"{lo['name']} publishes the lower starting interest rate ({fmt_rate(lo['min_rate'])} vs {fmt_rate(hi['min_rate'])})."
     nv = (head + " " + tail).strip()
+    if nv == v:
+        continue  # already correct
     c.execute("UPDATE comparisons SET verdict=? WHERE id=?", (nv, r["id"]))
     log("comparisons", r["slug"], "verdict", v, nv, "updated", "lender_offers.json")
     stats["updated"] += 1
