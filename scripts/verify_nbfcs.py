@@ -16,7 +16,7 @@ import re
 import sqlite3
 import sys
 
-import openpyxl
+
 
 REG, CAN = sys.argv[1], sys.argv[2]
 DB = sys.argv[3] if len(sys.argv) > 3 else "db/fikarta.db"
@@ -40,6 +40,10 @@ def norm(s):
 
 
 def rows(path, sheet_idx=0):
+    if path.lower().endswith(".json"):  # same rows exported from the RBI workbook (for machines without openpyxl)
+        import json
+        return json.load(open(path, encoding="utf-8"))
+    import openpyxl
     ws = openpyxl.load_workbook(path, read_only=True).worksheets[sheet_idx]
     out = list(ws.iter_rows(values_only=True))
     hdr_i = next(i for i, r in enumerate(out) if r and any(str(x or "").strip().lower().startswith(("nbfc name", "name of the company")) for x in r))
@@ -79,8 +83,14 @@ for r in c.execute("SELECT * FROM nbfcs").fetchall():
         if mca:
             m = by_name.get(norm(mca.group(1)))
     if m is None:
-        status = "CoR cancelled by RBI" if (norm(r["name"]) in cancelled or norm(r["legal_name"]) in cancelled) else "Not found in RBI list"
-        stats["cancelled" if status.startswith("CoR") else "not_found"] += 1
+        if norm(r["name"]) in cancelled or norm(r["legal_name"]) in cancelled:
+            status = "CoR cancelled by RBI"
+        elif re.search(r"\bbank\b", r["name"] or "", re.I) or "bank" in (r["classification"] or "").lower():
+            status = "Bank regulated by RBI (not an NBFC)"  # banks are licensed as banks and never appear on the NBFC list
+        else:
+            status = "Not found in RBI list"
+        stats["cancelled" if status.startswith("CoR") else ("banks" if status.startswith("Bank") else "not_found")] = \
+            stats.get("cancelled" if status.startswith("CoR") else ("banks" if status.startswith("Bank") else "not_found"), 0) + 1
         if r["cor_status"] != status:
             c.execute("UPDATE nbfcs SET cor_status=? WHERE id=?", (status, r["id"]))
             log(r["slug"], "cor_status", r["cor_status"], status, "updated")
