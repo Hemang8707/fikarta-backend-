@@ -1824,7 +1824,8 @@ def chat(body: ChatIn, bg: BackgroundTasks, u=Depends(current_user)):
         action = None
         web = (body.channel or "").lower() == "web"
         kind = ai_assistant.reply_language(body.message, lang)
-        if web and not fixed and rep is None and not ai_assistant.is_calc_question(body.message):
+        import statement_qa as _sq
+        if web and not fixed and rep is None and not ai_assistant.is_calc_question(body.message) and not _sq.is_money_question(body.message):
             # website: the report comes first; only plain calculations are answered before it is uploaded
             fixed, action = ai_assistant.UPLOAD_FIRST[kind], {"type": "fetch_report", "needs": ["upload"]}
         if not fixed and rep is None and _SCORE_ASK.search(body.message or ""):
@@ -1848,7 +1849,7 @@ def chat(body: ChatIn, bg: BackgroundTasks, u=Depends(current_user)):
             c.execute("INSERT INTO chat_messages(user_id,role,content,at) VALUES(?,?,?,?)", (u["id"], "user", question, now()))
             c.execute("INSERT INTO chat_messages(user_id,role,content,at,citations,suggestions) VALUES(?,?,?,?,?,?)",
                       (u["id"], "assistant", fixed, now(), "[]", json.dumps(sugg, ensure_ascii=False)))
-            if action and action.get("type") in ("offers", "ask", "get_app") and "action" in _cols(c, "chat_messages"):
+            if action and action.get("type") in ("offers", "ask", "get_app", "upload_statement") and "action" in _cols(c, "chat_messages"):
                 c.execute("UPDATE chat_messages SET action=? WHERE id=last_insert_rowid()", (json.dumps(action, ensure_ascii=False),))
             audit(c, u["id"], "ai_answer", ("loan_" + action["type"]) if action and action.get("type") in ("offers", "ask", "get_app")
                   else ("fetch_form" if action else "guard"))

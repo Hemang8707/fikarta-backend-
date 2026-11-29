@@ -60,7 +60,11 @@ def ungrounded(answer: str, sources: Iterable[str]) -> List[int]:
         v = int(m.group(1).replace(",", ""))
         if not any(_close(v, x) for x in base):
             bad.append(v)
+    small = {int(round(float(m.group(0).replace(",", "")))) for s in sources for m in _NUM.finditer(s or "")
+             if float(m.group(0).replace(",", "")) < 100}
     for a in set(amounts_in_answer(answer)) - set(bad):
+        if a < 100 and a in small:
+            continue  # a real small figure (a ₹0 balance, a ₹26 EMI) exactly as the report gives it
         if any(_close(a, x) for x in level1):
             continue
         if any(_close(a, x + y) or _close(a, abs(x - y)) for x in level1 for y in base):

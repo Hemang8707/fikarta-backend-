@@ -241,3 +241,41 @@ def test_apply_records_the_application_and_links_to_the_lender(client, monkeypat
     assert client.put(f"/api/m/loans/applications/{apps[0]['id']}", headers=h, json={"status": "hacked"}).status_code == 422
     assert client.post("/api/m/loans/apply", headers=h, json={"slug": "nobody", "product": "personal_loan"}).status_code == 404
     assert client.get("/api/m/chat", headers=h).json()[-1]["action"]["type"] == "application"
+
+
+SPEND_STATEMENT = """HDFC BANK LTD   Statement of account
+Account No : XXXXXXXX4821
+Opening Balance 50,000.00
+01/09/26 SALARY SEP ACME LTD 60,000.00 1,10,000.00
+03/09/26 POS LIVING LIQUIDZ WINES 2,350.00 1,07,650.00
+07/09/26 UPI-SWIGGY-swiggy@icici 650.00 1,07,000.00
+10/09/26 SIP ZERODHA MF 5,000.00 1,02,000.00
+14/09/26 POS SAI WINE SHOP 1,200.00 1,00,800.00
+01/10/26 SALARY OCT ACME LTD 60,000.00 1,60,800.00
+04/10/26 POS LIVING LIQUIDZ WINES 3,100.00 1,57,700.00
+10/10/26 SIP ZERODHA MF 5,000.00 1,52,700.00
+"""
+
+
+def test_spending_questions_are_answered_exactly_from_the_statement():
+    import statement_qa
+    s = bank_statement.summarise(bank_statement.parse(SPEND_STATEMENT))
+    cats = {t["narration"][:20]: t["category"] for t in s["tx"]}
+    assert cats["POS LIVING LIQUIDZ W"] == "liquor" and cats["POS SAI WINE SHOP"] == "liquor" and cats["SIP ZERODHA MF"] == "investment"
+    assert "[upi]" in next(t["narration"] for t in s["tx"] if "SWIGGY" in t["narration"])  # UPI handle masked
+    a = statement_qa.answer("How much did I spend on liquor?", s)
+    assert "₹6,650" in a and "3 transactions" in a  # 2,350 + 1,200 + 3,100
+    a = statement_qa.answer("alcohol pe kitna kharcha hua in October?", s)
+    assert "₹3,100" in a and "Oct 2026" in a
+    a = statement_qa.answer("How much did I invest?", s)
+    assert "₹10,000" in a
+    a = statement_qa.answer("Show my money flow", s)
+    assert "Money in: **₹1,20,000**" in a and "Liquor and bars" in a
+
+
+def test_money_question_without_statement_asks_for_upload_and_web_goes_to_app(client):
+    _, h, _ = signup(client, ai=True)
+    r = client.post("/api/m/chat", headers=h, json={"message": "How much did I spend on liquor last month?"}).json()
+    assert r["action"]["type"] == "upload_statement" and "bank statement" in r["reply"]
+    r = client.post("/api/m/chat", headers=h, json={"message": "How much did I spend on liquor last month?", "channel": "web"}).json()
+    assert r["action"]["type"] == "get_app"

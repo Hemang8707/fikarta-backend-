@@ -109,6 +109,23 @@ for a in active:
 for a in closed[:6]:
     if a.get("closed_date"):
         Q.append((f"When was my {a['lender'].title()} {a['type'].lower()} closed?", [date(a["closed_date"])]))
+for a in active:
+    L = short(a["lender"])
+    t = a["type"].lower()
+    if a.get("last_payment_date"):
+        Q.append((f"When did I last pay my {L} {t}?", [date(a["last_payment_date"])]))
+    if a.get("last_payment_amount"):
+        Q.append((f"How much was my last payment on the {L} {t}?", [money(a["last_payment_amount"])]))
+    if a.get("high_credit"):
+        Q.append((f"What is the high credit on my {L} credit card?", [money(a["high_credit"])]))
+    if a.get("reported_date"):
+        Q.append((f"Till which date has {L} reported my {t}?", [date(a["reported_date"])]))
+Q.append(("List all my closed accounts in a table with lender and closing date.", [{short(a["lender"]) for a in closed[:1]}, {short(a["lender"]) for a in closed[-1:]}]))
+Q.append(("मेरा क्रेडिट स्कोर कितना है?", [{str(truth["score"])}]))
+Q.append(("मेरे कितने लोन चालू हैं?", [{str(S["accounts_active"])}]))
+Q.append(("Mere kitne credit card hain aur unki limit kitni hai?", [money(a["limit"]) for a in active if a["type"] == "Credit Card" and a.get("limit")][:2]))
+Q.append(("Kya mera koi payment late hua hai?", [{"nahi", "no", "koi late", "0", "never", "kabhi nahi"}] if not [a for a in accts if (a.get("dpd_events") or 0) > 0] else [{"late"}]))
+Q.append(("What is my credit card utilisation?", [{"%"}]))
 big = max(active, key=lambda a: float(a.get("balance") or 0))
 Q.append(("Which of my loans has the highest balance?", [{short(big["lender"]), big["lender"].title(), big["lender"]}]))
 oldest = min((a for a in accts if a.get("opened")), key=lambda a: a["opened"])
@@ -131,11 +148,14 @@ up = client.post("/api/m/web/report", headers=H, files={"file": ("report.pdf", d
 lines = [f"# Fikarta AI stress test ({CHANNEL})", "", f"Report: {truth['bureau']} {truth['report_date']}, score {truth['score']}, "
          f"{len(accts)} accounts. Upload: HTTP {up.status_code}", ""]
 passed = 0
+import time
 for i, (q, reqs) in enumerate(Q, 1):
+    time.sleep(3.3)  # chat allows 20 questions a minute per user
     res = client.post("/api/m/chat", headers=H, json={"message": q, "channel": CHANNEL})
     ans = res.json().get("reply", res.text) if res.headers.get("content-type", "").startswith("application/json") else res.text
     flat = re.sub(r"(?<=\d),(?=\d)", "", ans)
-    ok = all(any(tok in ans or re.sub(r"(?<=\d),(?=\d)", "", tok) in flat for tok in req) for req in reqs)
+    low, flat_low = ans.lower(), flat.lower()
+    ok = all(any(tok.lower() in low or re.sub(r"(?<=\d),(?=\d)", "", tok).lower() in flat_low for tok in req) for req in reqs)
     passed += ok
     want = " AND ".join(" / ".join(sorted(req)[:3]) for req in reqs)
     lines += [f"### {i}. {'PASS' if ok else 'FAIL'}: {q}", f"- expected: {want}", f"- answer: {ans.strip()[:600]}", ""]

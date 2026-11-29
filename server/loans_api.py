@@ -86,9 +86,23 @@ def step(c, u, product: str, amount: Optional[int] = None, lang: str = "english"
 # ---------------------------------------------------------------- chat hook
 
 def chat_step(c, u, message: str, web: bool) -> Optional[Tuple[str, Dict[str, Any]]]:
-    """Called by /ai/chat before the model. Handles loan requests and answers to the loan questions."""
+    """Called by /ai/chat before the model. Handles loan requests, answers to the loan questions, and questions about the
+    user's own money flow (answered exactly from their bank statement)."""
     _ensure(c)
     lang = _lang(u, message)
+    import statement_qa
+    if statement_qa.is_money_question(message) and eligibility.detect_loan_intent(message) is None:
+        if web:
+            msg = {"english": "Spending and money-flow questions are answered from your bank statement in the Fikarta app. Get the app, sign in "
+                              "with the same account and upload your statement there.",
+                   "hinglish": "Kharche aur money flow ke sawal Fikarta app mein aapke bank statement se answer hote hain. App download karke "
+                               "isi account se sign in karein aur wahan statement upload karein.",
+                   "hindi": "खर्च और पैसों के हिसाब के सवाल Fikarta ऐप में आपके बैंक स्टेटमेंट से दिए जाते हैं। ऐप डाउनलोड करके इसी अकाउंट से साइन इन करें और वहाँ स्टेटमेंट अपलोड करें।"}
+            return msg.get(lang, msg["english"]), {"type": "get_app", "url": "/api/v1/get-app?src=web_chat_statement"}
+        st = latest_statement(c, u["id"])
+        if not st:
+            return statement_qa.ASK_UPLOAD.get(lang, statement_qa.ASK_UPLOAD["english"]), {"type": "upload_statement"}
+        return statement_qa.answer(message, st, lang), {"type": "statement_answer"}
     product = eligibility.detect_loan_intent(message)
     flow = c.execute("SELECT product, amount FROM loan_flows WHERE user_id=?", (u["id"],)).fetchone()
     if product is None and flow is None:

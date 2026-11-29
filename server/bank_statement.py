@@ -16,6 +16,7 @@ import statistics
 from collections import defaultdict
 from datetime import date, datetime
 from decimal import Decimal
+import statement_qa as _qa
 from typing import Any, Dict, List, Optional
 
 BANKS = [
@@ -253,6 +254,9 @@ def summarise(parsed: Dict[str, Any]) -> Dict[str, Any]:
         "lifestyle_by_month": dict(sorted(lifestyle.items())), "monthly_lifestyle": monthly_lifestyle, "lifestyle_months": len(full),
         "avg_balance": int(statistics.mean(int(t["balance"]) for t in tx)),
         "min_balance": int(min(t["balance"] for t in tx)),
+        # every transaction (narration masked, category assigned) so spending questions are answered exactly; stored encrypted
+        "tx": [{"date": t["date"].isoformat(), "type": t["type"], "amount": float(t["amount"]),
+                          "narration": _qa.mask(t["narration"]), "category": _qa.categorise(t["narration"], t["type"])} for t in tx],
     }
 
 

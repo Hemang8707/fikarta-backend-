@@ -227,3 +227,11 @@ def test_no_offer_means_plain_related_questions():
     assert text == "Your score is 750." and offered is False
     text, offered = ai_assistant.mark_offer("Done.\nOFFER: Shall I compare your two loans?")
     assert text == "Done.\nShall I compare your two loans?" and offered is True
+
+
+def test_real_small_amounts_are_not_treated_as_invented():
+    import grounding
+    facts = ['{"Balance (rupees)": "0", "EMI (rupees)": "26", "Balance": "2424"}']
+    table = "| Lender | Balance | EMI |\n|---|---|---|\n| Bajaj | ₹2,424 | ₹26 |\n| Transactree | ₹0 | NA |"
+    assert grounding.ungrounded(table, facts) == []           # rows with a real ₹0 balance or ₹26 EMI are kept
+    assert grounding.ungrounded("| Fake | ₹55 |", facts) == [55]  # a small amount that is not in the report is still caught
