@@ -71,6 +71,8 @@ def faqs(d, v, lender):
 
 
 mismatch = {r[0] for r in c.execute("SELECT row_key FROM data_verification WHERE tbl='calculators' AND field='official_url' AND status='mismatch'")}
+COMBINED = sys.argv[3] if len(sys.argv) > 3 and not sys.argv[3].startswith("--") else None  # public/data/all_calculators.json
+combined = {}
 n_files = n_fixed = 0
 for r in c.execute("SELECT * FROM calculators").fetchall():
     d = dict(r)
@@ -102,8 +104,12 @@ for r in c.execute("SELECT * FROM calculators").fetchall():
             d["faqs"] = []
     with open(os.path.join(OUT, d["slug"] + ".json"), "w", encoding="utf-8") as f:
         json.dump(d, f, indent=2, ensure_ascii=False)
+    combined[d["slug"]] = d
     n_files += 1
 if FIX:
     c.commit()
+if COMBINED:
+    with open(COMBINED, "w", encoding="utf-8") as f:
+        json.dump(combined, f, ensure_ascii=False)
 print({"files": n_files, "default_rate_fixed": n_fixed, "with_verified_rate": sum(1 for x in ver.values() if "rate_range" in x or "min_rate" in x),
        "with_verified_fee": sum(1 for x in ver.values() if "processing_fee" in x)})

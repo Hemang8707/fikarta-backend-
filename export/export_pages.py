@@ -58,4 +58,7 @@ for d in apps:
     dump(os.path.join(pub, "loan-apps", d["slug"] + ".json"), d, 2)
 idx_keys = ("slug", "name", "developer", "rating", "status_verdict", "max_amount", "apr_range", "downloads")
 dump(os.path.join(pub, "all_apps_index.json"), [{k: d.get(k) for k in idx_keys} for d in apps])
-print({"nbfcs": len(nb), "grievance": len(griev), "apps": len(apps), "apps_with_play_data": len(ver)})
+offers = json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server", "data", "lender_offers.json"), encoding="utf-8"))
+keep = ("lender", "product", "type", "rate_min", "rate_max", "amount_min", "amount_max", "tenure_min_m", "tenure_max_m", "fee", "min_score", "min_income", "source_url", "checked_on")
+dump(os.path.join(WEB, "src", "data", "verified_offers.json"), [{k: o.get(k) for k in keep} for o in offers])
+print({"offers": len(offers), "nbfcs": len(nb), "grievance": len(griev), "apps": len(apps), "apps_with_play_data": len(ver)})
