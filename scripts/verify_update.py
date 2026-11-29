@@ -231,6 +231,36 @@ for r in c.execute("SELECT id, slug, lender_a_slug, lender_b_slug, verdict FROM 
     log("comparisons", r["slug"], "verdict", v, nv, "updated", "lender_offers.json")
     stats["updated"] += 1
 
+# ---------------------------------------------------------------- city pages: rates and amounts from the city's own lenders
+# Lenders do not price personal loans by city, so a city's "lowest rate" is the lowest published rate among the lenders listed
+# for that city, and its "maximum amount" the highest published maximum among them.
+for r in c.execute("SELECT id, slug, lowest_rate, max_amount, city_lenders_json FROM cities").fetchall():
+    try:
+        slugs = json.loads(r["city_lenders_json"] or "[]")
+    except Exception:
+        slugs = []
+    lv = [L[s] for s in slugs if s in L and s in old_terms]
+    rates = [x["min_rate"] for x in lv if x.get("min_rate")]
+    maxes = [x["max_loan_num"] for x in lv if x.get("max_loan_num")]
+    if rates:
+        best = min(rates)
+        if r["lowest_rate"] is None or abs(float(r["lowest_rate"]) - best) > 1e-9:
+            c.execute("UPDATE cities SET lowest_rate=? WHERE id=?", (best, r["id"]))
+            log("cities", r["slug"], "lowest_rate", r["lowest_rate"], best, "updated", "lender_offers.json (city's lenders)")
+            stats["updated"] += 1
+        else:
+            log("cities", r["slug"], "lowest_rate", best, best, "confirmed", "lender_offers.json (city's lenders)")
+            stats["confirmed"] += 1
+    if maxes:
+        m = inr(max(maxes))
+        if r["max_amount"] != m:
+            c.execute("UPDATE cities SET max_amount=? WHERE id=?", (m, r["id"]))
+            log("cities", r["slug"], "max_amount", r["max_amount"], m, "updated", "lender_offers.json (city's lenders)")
+            stats["updated"] += 1
+        else:
+            log("cities", r["slug"], "max_amount", m, m, "confirmed", "lender_offers.json (city's lenders)")
+            stats["confirmed"] += 1
+
 # ---------------------------------------------------------------- everything else is kept and queued for verification
 for tbl, fields in (("nbfcs", ("max_loan", "min_cibil", "fee_range", "disbursal_speed")), ("loan_apps", ("min_amount", "tenure_range")),
                     ("loan_amounts", ("min_salary", "min_cibil")), ("cities", ("disbursal",)), ("calculators", ("processing_fee", "official_url", "cor_number"))):
