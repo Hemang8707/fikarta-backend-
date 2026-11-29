@@ -149,7 +149,10 @@ lines = [f"# Fikarta AI stress test ({CHANNEL})", "", f"Report: {truth['bureau']
          f"{len(accts)} accounts. Upload: HTTP {up.status_code}", ""]
 passed = 0
 import time
+ONLY = {int(x) for x in os.environ.get("STRESS_ONLY", "").split(",") if x.strip()}  # e.g. STRESS_ONLY=50,54 re-runs those
 for i, (q, reqs) in enumerate(Q, 1):
+    if ONLY and i not in ONLY:
+        continue
     time.sleep(3.3)  # chat allows 20 questions a minute per user
     res = client.post("/api/m/chat", headers=H, json={"message": q, "channel": CHANNEL})
     ans = res.json().get("reply", res.text) if res.headers.get("content-type", "").startswith("application/json") else res.text
