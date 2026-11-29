@@ -122,7 +122,7 @@ for a in active:
         Q.append((f"Till which date has {L} reported my {t}?", [date(a["reported_date"])]))
 Q.append(("List all my closed accounts in a table with lender and closing date.", [{short(a["lender"]) for a in closed[:1]}, {short(a["lender"]) for a in closed[-1:]}]))
 Q.append(("मेरा क्रेडिट स्कोर कितना है?", [{str(truth["score"])}]))
-Q.append(("मेरे कितने लोन चालू हैं?", [{str(S["accounts_active"])}]))
+Q.append(("मेरे कितने लोन चालू हैं?", [{str(len([a for a in active if a["type"] != "Credit Card"]))}]))  # loans, not cards
 Q.append(("Mere kitne credit card hain aur unki limit kitni hai?", [money(a["limit"]) for a in active if a["type"] == "Credit Card" and a.get("limit")][:2]))
 Q.append(("Kya mera koi payment late hua hai?", [{"nahi", "no", "koi late", "0", "never", "kabhi nahi"}] if not [a for a in accts if (a.get("dpd_events") or 0) > 0] else [{"late"}]))
 Q.append(("What is my credit card utilisation?", [{"%"}]))
