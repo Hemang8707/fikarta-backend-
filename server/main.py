@@ -8,8 +8,6 @@ import json
 
 import re
 
-import verified_view
-
 from typing import Optional, List, Dict, Any
 
 from contextlib import asynccontextmanager
@@ -234,6 +232,7 @@ import mail_assist  # noqa: F401  (registers bank-email drafting and Gmail route
 import web_api  # noqa: F401  (fikarta.com: web sessions and one-step report upload, same accounts and AI)
 import app_events  # noqa: F401  (consented usage events)
 import profile_status  # noqa: F401  (completeness checklist, first-login terms)
+import verified_view  # loan apps: show only verified facts
 import loans_api  # loan advisor: eligibility, bank statements, app/web channel tracking
 app.include_router(mobile_router)
 app.include_router(loans_api.public)
