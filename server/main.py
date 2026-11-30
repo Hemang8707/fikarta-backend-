@@ -8,6 +8,8 @@ import json
 
 import re
 
+import verified_view
+
 from typing import Optional, List, Dict, Any
 
 from contextlib import asynccontextmanager
@@ -2180,7 +2182,11 @@ def list_loan_apps(
 
     cur = conn.cursor()
 
-    query = "SELECT slug, name, tagline, developer, downloads, rating, min_amount, max_amount, apr_range, status_verdict FROM loan_apps WHERE 1=1"
+    query = ("SELECT slug, name, tagline, developer, downloads, rating, reviews_count, min_amount, max_amount, apr_range, tenure_range, status_verdict, rbi_records_json FROM loan_apps "
+             "LEFT JOIN (SELECT row_key AS vr FROM data_verification WHERE tbl='loan_apps' AND field='rating' AND status IN ('updated','confirmed') AND source_url LIKE 'https://play.google.com%') "
+             "ON vr = slug WHERE 1=1")
+    if not verified_view.has_ledger(conn):
+        query = "SELECT *, NULL AS vr FROM loan_apps WHERE 1=1"
 
     params = []
 
@@ -2196,19 +2202,19 @@ def list_loan_apps(
 
         params.append(verdict.lower())
 
-    query += " ORDER BY rating DESC LIMIT ? OFFSET ?;"
-
+    query += " ORDER BY (vr IS NULL), rating DESC LIMIT ? OFFSET ?;"  # apps with a verified Google Play rating first
     params.extend([limit, offset])
-
-
-
     cur.execute(query, tuple(params))
-
     rows = [dict(r) for r in cur.fetchall()]
-
+    ver = verified_view.verified_fields(conn, [r["slug"] for r in rows])
     conn.close()
-
-    return {"total": len(rows), "offset": offset, "limit": limit, "items": rows}
+    items = []
+    for r in rows:
+        v = verified_view.app_view(r, ver.get(r["slug"], {}))
+        for k in ("rbi_records_json", "pros_json", "cons_json", "vr"):
+            v.pop(k, None)
+        items.append(v)
+    return {"total": len(items), "offset": offset, "limit": limit, "items": items}
 
 
 
@@ -2225,18 +2231,14 @@ def get_loan_app(slug: str):
     cur = conn.cursor()
 
     cur.execute("SELECT * FROM loan_apps WHERE slug = ?;", (slug.lower(),))
-
     row = cur.fetchone()
-
-    conn.close()
-
     if not row:
-
+        conn.close()
         raise HTTPException(status_code=404, detail=f"Loan app '{slug}' not found")
-
-    data = dict(row)
-
-    data = parse_json_fields(data, ["nbfc_partners_json", "pros_json", "cons_json", "rbi_records_json"])
+    data = parse_json_fields(dict(row), ["nbfc_partners_json", "rbi_records_json"])
+    ver = verified_view.verified_fields(conn, [data["slug"]]).get(data["slug"], {})
+    conn.close()
+    data = verified_view.app_view(data, ver)
 
     return data
 
@@ -3365,6 +3367,29 @@ def resolve_lender_slug(cur, slug):
     return None
 
 
+_SIDE_ALIAS = {"pnb": "punjab-national-bank", "aditya-birla-finance": "aditya-birla-capital", "sbi": "state-bank-of-india"}
+
+
+def comparison_side(cur, slug):
+    """One side of a comparison when it is not in the lenders table: the lender's own published personal-loan offer
+    (lender_offers.json, with source), or a loan app's verified facts (Google Play rating, RBI directory status)."""
+    import eligibility
+    s = (slug or "").lower()
+    key = _SIDE_ALIAS.get(s, s)
+    for o in eligibility.load_offers():
+        if o.get("product") == "personal_loan" and (o.get("slug") == key or re.sub(r"[^a-z0-9]", "", o["lender"].lower()) == key.replace("-", "")):
+            rate = (f"{o['rate_min']:g}%" + (f" – {o['rate_max']:g}%" if o.get("rate_max") else " onwards")) if o.get("rate_min") is not None else (f"up to {o['rate_max']:g}%" if o.get("rate_max") else None)
+            return {"slug": "", "name": o["lender"], "rate_range": rate, "min_rate": o.get("rate_min"),
+                    "amount_range": (f"up to ₹{o['amount_max']:,}" if o.get("amount_max") else None), "fee_range": o.get("fee"),
+                    "min_cibil": o.get("min_score"), "source_url": o.get("source_url"), "checked_on": o.get("checked_on")}
+    row = cur.execute("SELECT * FROM loan_apps WHERE slug = ?;", (s,)).fetchone()
+    if row:
+        d = parse_json_fields(dict(row), ["nbfc_partners_json", "rbi_records_json"])
+        v = verified_view.app_view(d, verified_view.verified_fields(cur.connection, [s]).get(s, {}))
+        return {"slug": s, "kind": "app", "name": v["name"], "rating": v.get("rating"), "status": v.get("status_verdict")}
+    return None
+
+
 def _built_comparison(cur, a_slug, b_slug):
     """A comparison built from the two lenders' own rows when no stored page exists. Only their figures, no new claims."""
     a = cur.execute("SELECT * FROM lenders WHERE slug = ?;", (a_slug,)).fetchone()
@@ -3443,6 +3468,11 @@ def get_comparison(slug: str):
 
         data["lender_b"] = parse_json_fields(dict(lender_b), ["pros_json", "cons_json"])
 
+    for side in ("a", "b"):
+        if f"lender_{side}" not in data:
+            extra = comparison_side(cur, data.get(f"lender_{side}_slug"))
+            if extra:
+                data[f"lender_{side}"] = extra
 
 
     conn.close()

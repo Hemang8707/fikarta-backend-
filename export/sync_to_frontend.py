@@ -61,6 +61,15 @@ def sync_data():
             try: d["partners"] = json.loads(d["nbfc_partners_json"])
             except Exception: d["partners"] = []
         apps[d["slug"]] = d
+    # show only verified facts (server/verified_view.py): template APR/amounts and generic pros/cons are not shown
+    import sys as _sys
+    _sys.path.insert(0, os.path.join(BACKEND_DIR, "server"))
+    import verified_view
+    _ver = verified_view.verified_fields(conn, list(apps))
+    for k in list(apps):
+        v = verified_view.app_view(apps[k], _ver.get(k, {}))
+        v["partners"] = apps[k].get("partners", [])
+        apps[k] = v
 
     apps_out = os.path.join(FRONTEND_DATA_DIR, "all_loan_apps.json")
     with open(apps_out, "w", encoding="utf-8") as f:

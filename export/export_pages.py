@@ -52,6 +52,11 @@ apps = [parse(dict(r), [("pros_json", "pros"), ("cons_json", "cons"), ("nbfc_par
 ver = {}
 for r in c.execute("SELECT row_key, field, source_url, checked_on FROM data_verification WHERE tbl='loan_apps' AND status IN ('updated','confirmed') AND source_url LIKE 'https://play.google.com%'"):
     ver.setdefault(r["row_key"], {})[r["field"]] = {"source": r["source_url"], "checked_on": r["checked_on"]}
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server"))
+import verified_view  # noqa: E402
+
+_vf = verified_view.verified_fields(c, [d["slug"] for d in apps])
+apps = [verified_view.app_view(d, _vf.get(d["slug"], {})) for d in apps]
 for d in apps:
     d["partners"] = d["nbfc_partners"]
     d["verified"] = ver.get(d["slug"], {})
