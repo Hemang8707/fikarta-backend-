@@ -1,30 +1,22 @@
 name: Deploy Backend to EC2
 
+# Runs on the self-hosted runner installed on the EC2 server (deploy/runner/setup_runner.sh), so GitHub never has to
+# connect in over SSH and no IP allow-list is needed.
 on:
   push:
     branches:
       - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-backend
+  cancel-in-progress: false
 
 jobs:
   deploy:
     name: Deploy Backend & Restart Service
-    runs-on: ubuntu-latest
-
+    runs-on: [self-hosted, fikarta-backend]
+    timeout-minutes: 20
     steps:
-      - name: Deploy to EC2 via SSH
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          script: |
-            cd /var/www/fikarta/fikarta-backend
-            sudo git config --global --add safe.directory '*'
-            sudo git pull origin main
-            if [ -f "requirements.txt" ]; then
-              ./venv/bin/pip install -r requirements.txt
-            fi
-            sudo systemctl restart fikarta-backend
-            sudo systemctl status fikarta-backend --no-pager
-            echo "Backend successfully updated and restarted on EC2!"
-
+      - name: Pull, restart and smoke-check
+        run: sudo /usr/local/bin/fikarta-deploy-backend
