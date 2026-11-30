@@ -2906,7 +2906,7 @@ def get_lender(slug: str):
 
     cur = conn.cursor()
 
-    cur.execute("SELECT * FROM lenders WHERE slug = ?;", (slug.lower(),))
+    cur.execute("SELECT * FROM lenders WHERE slug = ?;", (resolve_lender_slug(cur, slug) or slug.lower(),))
 
     row = cur.fetchone()
 
@@ -3339,6 +3339,55 @@ def list_comparisons(
 
 
 
+
+# Lender slugs used across pages are not always the lender table's slug ("state-bank-of-india" vs "sbi"). Every lender and
+# comparison lookup resolves through here, so a link written with another common name still opens the right page.
+_LENDER_ALIAS = {
+    "state-bank-of-india": "sbi", "kotak-mahindra-bank": "kotak-mahindra", "kotak": "kotak-mahindra", "fibe-earlysalary": "fibe",
+    "earlysalary": "fibe", "fullerton-india-now-smfg-india-credit": "fullerton-india", "smfg-india-credit": "fullerton-india",
+    "bajaj-finance": "bajaj-finserv", "idfc-first": "idfc-first-bank", "idfc": "idfc-first-bank", "home-credit-india": "home-credit",
+    "navi-finserv": "navi", "money-view": "moneyview", "iifl": "iifl-finance", "indusind": "indusind-bank", "yes": "yes-bank",
+}
+
+
+def resolve_lender_slug(cur, slug):
+    s = (slug or "").lower().strip()
+    if not s:
+        return None
+    if cur.execute("SELECT 1 FROM lenders WHERE slug = ?;", (s,)).fetchone():
+        return s
+    if s in _LENDER_ALIAS:
+        return _LENDER_ALIAS[s]
+    key = re.sub(r"[^a-z0-9]", "", re.sub(r"-(limited|ltd|private|pvt)$", "", s))
+    for ls, name in cur.execute("SELECT slug, name FROM lenders;").fetchall():
+        if key and (key == re.sub(r"[^a-z0-9]", "", ls) or re.sub(r"[^a-z0-9]", "", (name or "").lower()).startswith(key)):
+            return ls
+    return None
+
+
+def _built_comparison(cur, a_slug, b_slug):
+    """A comparison built from the two lenders' own rows when no stored page exists. Only their figures, no new claims."""
+    a = cur.execute("SELECT * FROM lenders WHERE slug = ?;", (a_slug,)).fetchone()
+    b = cur.execute("SELECT * FROM lenders WHERE slug = ?;", (b_slug,)).fetchone()
+    if not a or not b:
+        return None
+    a, b = dict(a), dict(b)
+
+    def desc(x):
+        bits = [v for v in (x.get("rate_range"), ("up to " + x["amount_range"].split("-")[-1].strip()) if x.get("amount_range") else None) if v]
+        return f"{x['name']} ({', '.join(bits)})" if bits else x["name"]
+
+    verdict = ""
+    ra, rb = a.get("min_rate"), b.get("min_rate")
+    if isinstance(ra, (int, float)) and isinstance(rb, (int, float)) and ra != rb:
+        lo, hi = (a, b) if ra < rb else (b, a)
+        verdict = f"{lo['name']} publishes the lower starting rate ({lo['min_rate']:g}% vs {hi['min_rate']:g}%). Your own rate depends on your profile."
+    return {
+        "slug": f"{a_slug}-vs-{b_slug}", "title": f"{a['name']} vs {b['name']}", "lender_a_slug": a_slug, "lender_b_slug": b_slug,
+        "verdict": verdict, "paragraphs": [f"Side-by-side comparison of {desc(a)} and {desc(b)}."], "faqs": [], "built_from_lender_data": True,
+        "lender_a": parse_json_fields(a, ["pros_json", "cons_json"]), "lender_b": parse_json_fields(b, ["pros_json", "cons_json"]),
+    }
+
 @app.get("/api/v1/compare/{slug}")
 
 @app.get("/api/v1/comparisons/{slug}")
@@ -3349,16 +3398,25 @@ def get_comparison(slug: str):
 
     cur = conn.cursor()
 
-    cur.execute("SELECT * FROM comparisons WHERE slug = ?;", (slug.lower(),))
-
+    s0 = slug.lower()
+    cur.execute("SELECT * FROM comparisons WHERE slug = ?;", (s0,))
     row = cur.fetchone()
-
+    if not row and "-vs-" in s0:
+        a_raw, b_raw = s0.split("-vs-", 1)
+        # the same pair stored the other way round, or under another name for either lender
+        row = cur.execute("SELECT * FROM comparisons WHERE slug = ?;", (f"{b_raw}-vs-{a_raw}",)).fetchone()
+        if not row:
+            a_s, b_s = resolve_lender_slug(cur, a_raw), resolve_lender_slug(cur, b_raw)
+            if a_s and b_s:
+                row = cur.execute("SELECT * FROM comparisons WHERE (lender_a_slug = ? AND lender_b_slug = ?) OR (lender_a_slug = ? AND lender_b_slug = ?);",
+                                  (a_s, b_s, b_s, a_s)).fetchone()
+                if not row and a_s != b_s:
+                    built = _built_comparison(cur, a_s, b_s)
+                    conn.close()
+                    return built
     if not row:
-
         conn.close()
-
         raise HTTPException(status_code=404, detail=f"Comparison '{slug}' not found")
-
     data = dict(row)
 
     data = parse_json_fields(data, ["paragraphs_json", "faqs_json"])
